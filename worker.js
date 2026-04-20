@@ -34,7 +34,7 @@ import {
 } from './teenybase_lib_0.0.15.js'
 import { config } from './config.js'
 import { renderMigrateUI } from './migrate_ui.html.js'
-import { q, stripManagedFields, migrationsEqual, createAdminGate } from './worker-utils.js'
+import { q, stripManagedFields, migrationsEqual, createAdminGate, buildClearSql } from './worker-utils.js'
 
 // HTTP Basic auth credentials. Change before deploying.
 // NOTE: ASCII only — btoa() throws on non-Latin-1 chars.
@@ -43,9 +43,7 @@ const MIGRATE_UI_PASSWORD = 'password'
 
 const adminGate = createAdminGate(MIGRATE_UI_USER, MIGRATE_UI_PASSWORD)
 
-// Throwaway, superadmin-by-construction DB for admin endpoints. Mirrors the CLI's
-// $DatabaseNode pattern: raw D1 adapter + kv + migrationHelper, never touches user
-// auth state. One instance per request; gated entirely by HTTP Basic auth above.
+// Throwaway superadmin DB for admin endpoints — mirrors the CLI's $DatabaseNode pattern.
 function getAdminDb(c) {
   const db = new $DatabaseRawImpl(c.env.TEENY_PRIMARY_DB)
   db.auth.superadmin = true
@@ -55,9 +53,7 @@ function getAdminDb(c) {
 }
 
 const app = teenyHono(async (c) => {
-  // Admin routes use their own $DatabaseRawImpl (see getAdminDb) and don't
-  // need the user-facing $Database. Skipping here means a typo in config.js
-  // only breaks /api/* routes — the admin UI stays reachable to fix it.
+  // Skip $Database for admin routes — a config.js typo only breaks /api/*, admin UI stays up.
   if (c.req.path.startsWith('/_teeny/migrate')) return null
   const db = new $Database(c, config, c.env.TEENY_PRIMARY_DB)
   db.extensions.push(new OpenApiExtension(db, true))
@@ -68,18 +64,13 @@ const app = teenyHono(async (c) => {
 app.use('/_teeny/migrate', adminGate)
 app.use('/_teeny/migrate/*', adminGate)
 
-// Read what has actually been applied to D1 (from the internal KV table's
-// $settings row). Returns undefined on a fresh DB — generateMigrations treats
-// that as "create everything", matching the CLI's initial-deploy behavior.
+// Current applied config from KV $settings. Undefined on fresh DB (treated as "create everything").
 async function getAppliedSettings(c) {
   const { helper } = getAdminDb(c)
   return (await helper.dbSettings().catch(() => null)) ?? undefined
 }
 
 
-// Returns the currently-applied config, stripped of the fields teenybase
-// auto-manages (`version`, `'//'` comment) so it's drop-in ready to replace
-// the object in the user's worker-side config.js.
 app.get('/_teeny/migrate/applied-config', async (c) => {
   const applied = await getAppliedSettings(c)
   if (!applied) return c.json({ config: null })
@@ -87,10 +78,7 @@ app.get('/_teeny/migrate/applied-config', async (c) => {
 })
 
 app.get('/_teeny/migrate', async (c) => {
-  // `applied` drives editor pre-fill and sync detection; `imported` is what
-  // worker.js's config.js declares — used by the "Sync from config.js" button.
-  // Both are stripped of auto-managed fields so the editor never shows version/'//'
-  // (and the user never tries to re-submit them, which validateSettingsChange rejects).
+  // applied (from D1) drives editor pre-fill; imported (from config.js) is for "Sync from config.js".
   const applied = await getAppliedSettings(c)
   const { kv, helper } = getAdminDb(c)
   const data = {
@@ -98,10 +86,8 @@ app.get('/_teeny/migrate', async (c) => {
     imported: stripManagedFields(config),
     tables: { kv: kv.tableName, migrations: helper.tableName },
   }
-  // Bootstrap JSON escape + template interpolation both live inside renderMigrateUI.
   return c.html(renderMigrateUI(data), 200, {
-    // Clickjacking + defense-in-depth CSP. Inline <script> / <style> are needed
-    // because the entire UI ships as one HTML blob; tighten if that ever changes.
+    // CSP allows inline <script>/<style> because the whole UI ships as one HTML blob.
     'X-Frame-Options': 'DENY',
     'Content-Security-Policy':
       "default-src 'none'; " +
@@ -115,7 +101,6 @@ app.get('/_teeny/migrate', async (c) => {
   })
 })
 
-// Status: metadata-table presence + applied count + next index + config sync.
 app.get('/_teeny/migrate/status', async (c) => {
 
   const { kv, helper } = getAdminDb(c)
@@ -134,10 +119,8 @@ app.get('/_teeny/migrate/status', async (c) => {
   } catch { /* table missing */ }
 
   try {
-    // `lastName` is the most recently applied migration (for display).
-    // `maxIdx` looks only at auto-generated (4-digit-prefixed) migrations so a
-    // custom SQL entry like `my_fix.sql` can't corrupt the next-index calculation.
-    // MAX() on alphabetical names would also break at 10000+, so we cast to INTEGER.
+    // maxIdx looks only at NNNN_-prefixed names so custom-SQL entries can't
+    // corrupt the counter. CAST to INTEGER to keep it correct past 9999.
     const row = await c.env.TEENY_PRIMARY_DB
       .prepare(
         `SELECT
@@ -154,7 +137,6 @@ app.get('/_teeny/migrate/status', async (c) => {
     if (row?.maxIdx != null && Number.isFinite(Number(row.maxIdx))) nextIndex = Number(row.maxIdx) + 1
   } catch { /* table missing */ }
 
-  // Config sync: does the imported config (worker's config.js) match what's applied to D1?
   // "not-applied" = DB has never been bootstrapped from any config.
   let configSync = 'not-applied'
   let applied = null
@@ -181,9 +163,8 @@ app.get('/_teeny/migrate/status', async (c) => {
   })
 })
 
-// Preview only. Baseline is whatever's applied to D1 (not the imported config),
-// so first-time deploys correctly show full-create migrations. Returns the
-// applied-config snapshot the client echoes back on /apply-diff for drift detection.
+// Preview only. Baseline = current applied config (fresh DB → full-create migrations).
+// Returns `applied` for the client to echo back on /apply-diff as the drift baseline.
 app.post('/_teeny/migrate/generate', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
@@ -199,8 +180,7 @@ app.post('/_teeny/migrate/generate', async (c) => {
   }
 })
 
-// Setup — creates the metadata tables whose names come from InternalKV /
-// MigrationHelperRaw defaults (not hardcoded here). Idempotent.
+// Idempotent — creates the kv + migrations tables (names come from the instances, not hardcoded).
 app.post('/_teeny/migrate/setup', async (c) => {
   const { kv, helper } = getAdminDb(c)
   try {
@@ -232,21 +212,15 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
   const approved = Array.isArray(body?.approvedMigrations) ? body.approvedMigrations : null
   if (!approved) return c.json({ error: 'approvedMigrations array is required (send the migrations the user confirmed; empty array marks config as applied without running any SQL)' }, 400)
   const isCustom = body?.isCustom === true
-  // Client sends the applied-config snapshot it saw (object, or null on a fresh DB).
-  // `undefined` on the wire means the client forgot to include it — treat as null.
+  // null for fresh DB; undefined = client didn't send it (treat as null).
   const baselineApplied = (body?.baselineApplied === undefined) ? null : body.baselineApplied
 
   const { helper } = getAdminDb(c)
   try {
-    // Drift: compare the applied-config snapshot the client saw at preview time
-    // to a fresh read. Apply-diff and mark-applied both rewrite $settings, so any
-    // intervening apply changes the stringified content. Apply-custom doesn't
-    // modify $settings (it passes `stored` back to apply()) and correctly does
-    // not trigger this check.
+    // Drift: compare baselineApplied (what client saw at preview) to current $settings.
+    // apply-custom doesn't rewrite $settings, so it correctly doesn't trigger this.
+    // Sorted jsonStringify to avoid false DRIFTs from key-order differences.
     const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
-    // Sorted stringify so key-order differences between client and server
-    // serializations don't cause false DRIFTs. Same helper teenybase core
-    // uses in validateSettingsChange.
     if (jsonStringify(prev ?? null) !== jsonStringify(baselineApplied)) {
       return c.json({
         error: 'Database state changed since preview was generated (another apply ran). Click Generate preview again.',
@@ -255,14 +229,12 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
     }
 
     const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
-    // resolvedNext is null when the stripped edited config equals prev — no change
-    // to record. Tell the client so the UI can suppress the "update config.js" prompt.
+    // resolvedNext null = edited config equals prev → no-op.
     if (!resolvedNext) {
       return c.json({ applied: [], migrations: [], changes: null, extraLogs: extraLogs ?? [], note: 'Already in sync.', alreadyInSync: true })
     }
 
-    // Non-custom path: second drift check — approvedMigrations must match the recompute.
-    // Custom path skips this (user explicitly edited the SQL).
+    // Auto-migration path only: check approvedMigrations matches server recompute.
     if (!isCustom && !migrationsEqual(approved, migrations)) {
       return c.json({
         error: 'Preview SQL no longer matches. Click Generate preview again.',
@@ -271,10 +243,7 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
     }
 
     const applied = await helper.apply(approved, resolvedNext)
-    // If the applied config matches the worker's imported config.js byte-for-byte
-    // (ignoring teenybase-managed fields), there's nothing for the user to copy —
-    // client uses this to skip the "paste into worker.js" modal. Common on first
-    // deploy, where the user applied exactly what's already in config.js.
+    // Client uses this to skip the copy-into-worker.js modal (nothing to paste).
     const configMatchesImported =
       jsonStringify(stripManagedFields(resolvedNext)) === jsonStringify(stripManagedFields(config))
     return c.json({ applied, migrations: approved, changes, extraLogs, configMatchesImported })
@@ -283,43 +252,21 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
   }
 })
 
-// Wipes user-owned tables. Excludes:
-//   - sqlite_* system tables
-//   - other _-prefixed tables (D1 internals like _cf_KV would fail with SQLITE_AUTH if dropped)
-// Teenybase's own metadata tables (kv + migrations) are whitelisted via the
-// helper/kv instances — single source of truth, so renames upstream propagate.
-async function buildClearSql(c) {
+function internalTables(c) {
   const { kv, helper } = getAdminDb(c)
-  const teenybaseInternal = new Set([kv.tableName, helper.tableName])
-  const rows = await c.env.TEENY_PRIMARY_DB
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-    .all()
-  const allTables = (rows?.results ?? []).map(r => r.name)
-  const names = allTables.filter(n => !n.startsWith('_') || teenybaseInternal.has(n))
-  const skipped = allTables.filter(n => n.startsWith('_') && !teenybaseInternal.has(n))
-  const stmts = names.map(n => `DROP TABLE IF EXISTS ${q(n)}`)
-  // Preview SQL includes the pragma wrapping the /clear endpoint actually runs,
-  // so what the user confirms in the modal is what executes.
-  const sql = stmts.length
-    ? 'PRAGMA foreign_keys = OFF;\n' + stmts.join(';\n') + ';\nPRAGMA foreign_keys = ON;'
-    : '-- No tables to drop.'
-  return { names, stmts, sql, skipped }
+  return [kv.tableName, helper.tableName]
 }
 
 app.get('/_teeny/migrate/clear-preview', async (c) => {
-  const { names, sql, skipped } = await buildClearSql(c)
-  return c.json({ names, sql, skipped })
+  return c.json(await buildClearSql(c.env.TEENY_PRIMARY_DB, internalTables(c)))
 })
 
 app.post('/_teeny/migrate/clear', async (c) => {
-  const { stmts } = await buildClearSql(c)
+  const { stmts } = await buildClearSql(c.env.TEENY_PRIMARY_DB, internalTables(c))
   if (!stmts.length) return c.json({ ok: true, dropped: 0, message: 'Nothing to drop.' })
   const db = c.env.TEENY_PRIMARY_DB
-  // Tables are dropped in sqlite_master order — not topological — so user-table
-  // FKs among each other would otherwise fail the drop. Disable FK enforcement
-  // around the batch (matching teenybase core's table-rebuild pattern at
-  // src/sql/schema/tableQueries.ts:185-193). Run one-at-a-time because D1's
-  // authorizer rejects DDL inside batched transactions with SQLITE_AUTH.
+  // FK OFF around the drop loop: drops are in sqlite_master order (not topological).
+  // Run one-at-a-time because D1 rejects DDL inside a batched transaction.
   const dropped = []
   try {
     await db.prepare('PRAGMA foreign_keys = OFF').run()
@@ -332,7 +279,6 @@ app.post('/_teeny/migrate/clear', async (c) => {
       }
     }
   } finally {
-    // Always restore, even on error, so the DB isn't left with FKs disabled.
     await db.prepare('PRAGMA foreign_keys = ON').run().catch(() => {})
   }
   return c.json({ ok: true, dropped: dropped.length })
@@ -344,8 +290,7 @@ app.post('/_teeny/migrate/apply-custom', async (c) => {
   const sql = typeof body?.sql === 'string' ? body.sql.trim() : ''
   if (!name) return c.json({ error: 'Migration name is required' }, 400)
   if (!/\.sql$/i.test(name)) return c.json({ error: 'Migration name must end in .sql' }, 400)
-  // Reject the `NNNN_…` shape — reserved for auto-generated migrations, so a
-  // custom entry can't collide with a future Generate-preview index.
+  // NNNN_ prefix is reserved for auto-generated migrations (collision guard).
   if (/^\d{4}_/.test(name)) {
     return c.json({ error: 'Custom names cannot start with a 4-digit prefix (reserved for auto-generated migrations).' }, 400)
   }
@@ -353,9 +298,8 @@ app.post('/_teeny/migrate/apply-custom', async (c) => {
 
   const { helper } = getAdminDb(c)
   try {
-    // Require a real applied baseline: writing the imported config as $settings
-    // on a fresh DB would fool the drift-detector into saying "in sync" while
-    // no tables exist. Force the user through a normal diff-apply first.
+    // Require an applied baseline — otherwise writing imported config as $settings
+    // on a fresh DB would lie to the drift detector.
     const stored = await helper.dbSettings().catch(() => null)
     if (!stored) {
       return c.json({

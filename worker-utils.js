@@ -1,28 +1,20 @@
-// Pure helpers for worker.js. Kept POC-local because each is small and teenybase
-// doesn't export equivalents today (checked `packages/teenybase/src/**`).
+// Pure helpers for worker.js.
 
-// Safely wrap a SQLite identifier in double quotes, escaping any embedded `"`.
-// Teenybase's zod already restricts config-declared names to [A-Za-z_][A-Za-z0-9_]*,
-// but sqlite_master may surface externally-created tables with exotic names, and
-// kv.tableName / helper.tableName are constructor args (could be customized).
+// Quote a SQLite identifier safely, escaping embedded `"`.
 export function q(identifier) {
   return '"' + String(identifier).replace(/"/g, '""') + '"'
 }
 
-// Remove the fields teenybase auto-manages during apply — `version` (bumped by
-// generateMigrations) and `'//'` (comment it injects). validateSettingsChange
-// rejects manually-set `version`, so we must strip before passing user input
-// into generateMigrations. Also used when pre-filling the editor.
+// Strip fields teenybase auto-manages (`version`, `'//'` comment).
+// validateSettingsChange rejects manually-set `version`, so we strip before
+// passing user input into generateMigrations.
 export function stripManagedFields(cfg) {
   if (!cfg || typeof cfg !== 'object') return cfg
   const { version, '//': _meta, ...clean } = cfg
   return clean
 }
 
-// Field-by-field compare of two migration arrays for the drift guard on the
-// auto-migration apply path. Only `name` + `sql` are semantically meaningful —
-// metadata fields could differ harmlessly. Explicit loop avoids JSON.stringify
-// key-order footguns.
+// Drift-guard compare for the auto-migration apply path. Only name + sql matter.
 export function migrationsEqual(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
@@ -31,15 +23,10 @@ export function migrationsEqual(a, b) {
   return true
 }
 
-// Factory for the admin-route middleware. Returns a Hono middleware that:
-//   1. Rejects cross-origin POSTs (CSRF) — Basic auth is auto-sent by browsers
-//      on credentialed cross-origin requests, so this is load-bearing. The
-//      Sec-Fetch-Site header is set by all modern browsers and cannot be forged
-//      from JS. Missing header (curl/non-browser) → allow. `none` (top-level
-//      navigation, i.e. opening /_teeny/migrate in a new tab) → allow.
-//   2. Checks D1 binding (except the HTML page itself, which should still serve
-//      so the user can see a "binding missing" message in the UI).
-//   3. Enforces HTTP Basic auth against the supplied `user` / `password`.
+// Admin-route middleware factory. Enforces (in order):
+// Sec-Fetch-Site (CSRF — Basic auth is auto-sent on credentialed cross-origin
+// requests so this is load-bearing; missing header = non-browser, allowed),
+// D1 binding present (except the HTML page), HTTP Basic auth.
 export function createAdminGate(user, password) {
   const expected = 'Basic ' + btoa(`${user}:${password}`)
   return async function adminGate(c, next) {
@@ -58,4 +45,24 @@ export function createAdminGate(user, password) {
     }
     return next()
   }
+}
+
+// Build the SQL for /clear. Drops all non-system tables except D1 internals.
+// `teenybaseInternal` is the set of underscore-prefixed names teenybase owns
+// (kv + migrations tables) — whitelisted through to the drop list. Other
+// _-prefixed tables (e.g. D1's _cf_KV) are skipped — the authorizer would
+// reject their DROP with SQLITE_AUTH.
+export async function buildClearSql(d1, teenybaseInternal) {
+  const internal = new Set(teenybaseInternal)
+  const rows = await d1
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all()
+  const allTables = (rows?.results ?? []).map(r => r.name)
+  const names = allTables.filter(n => !n.startsWith('_') || internal.has(n))
+  const skipped = allTables.filter(n => n.startsWith('_') && !internal.has(n))
+  const stmts = names.map(n => `DROP TABLE IF EXISTS ${q(n)}`)
+  const sql = stmts.length
+    ? 'PRAGMA foreign_keys = OFF;\n' + stmts.join(';\n') + ';\nPRAGMA foreign_keys = ON;'
+    : '-- No tables to drop.'
+  return { names, stmts, sql, skipped }
 }
