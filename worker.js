@@ -42,7 +42,10 @@ const DEFAULT_PASSWORD = 'change-me'  // sentinel so we can detect "never edited
 //   1. Password wasn't left at the default (refuse to serve until edited).
 //   2. D1 binding is present — except for GET /_teeny/migrate itself, which is
 //      the HTML page that tells the user how to fix missing bindings.
-//   3. HTTP Basic auth matches MIGRATE_UI_USER / MIGRATE_UI_PASSWORD.
+//   3. Cross-origin POST guard (CSRF). Basic auth is auto-sent by browsers on
+//      credentialed cross-origin requests, so without this check an attacker
+//      page could trigger destructive admin actions.
+//   4. HTTP Basic auth matches MIGRATE_UI_USER / MIGRATE_UI_PASSWORD.
 async function adminGate(c, next) {
   if (MIGRATE_UI_PASSWORD === DEFAULT_PASSWORD) {
     return c.html(
@@ -55,6 +58,15 @@ async function adminGate(c, next) {
   }
   if (!c.env.TEENY_PRIMARY_DB && c.req.path !== '/_teeny/migrate') {
     return c.json({ error: 'D1 binding TEENY_PRIMARY_DB is not configured. Settings → Bindings → Add D1 database.' }, 500)
+  }
+  // CSRF: reject requests whose browser-set Sec-Fetch-Site header indicates
+  // cross-origin or cross-site. Sec-Fetch-Site is sent by all modern browsers
+  // and cannot be forged from JS. Missing header → likely non-browser (curl,
+  // local dev) → allow. `none` is top-level navigation (opening /_teeny/migrate
+  // directly) → allow.
+  const sfs = c.req.header('sec-fetch-site')
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
+    return c.json({ error: 'Cross-origin admin requests rejected (CSRF protection).' }, 403)
   }
   const header = c.req.header('authorization') || ''
   const expected = 'Basic ' + btoa(`${MIGRATE_UI_USER}:${MIGRATE_UI_PASSWORD}`)
@@ -111,6 +123,29 @@ function stripManagedFields(cfg) {
   return clean
 }
 
+// Safely wrap a SQLite identifier in double quotes, escaping any embedded quote.
+// Teenybase's zod already restricts config-declared names to [A-Za-z_][A-Za-z0-9_]*,
+// but sqlite_master may surface externally-created tables with exotic names, and
+// kv.tableName / helper.tableName are constructor args (could be customized).
+function q(identifier) {
+  return '"' + String(identifier).replace(/"/g, '""') + '"'
+}
+
+// Drift token: count of apply() calls, derived from `$settings_<ts>` KV rows.
+// See /status endpoint for why not `$settings.version`. Returns 0 when the
+// KV table doesn't exist yet (fresh DB).
+async function getApplyCount(c) {
+  const { kv } = getAdminDb(c)
+  try {
+    const row = await c.env.TEENY_PRIMARY_DB
+      .prepare(`SELECT COUNT(*) AS n FROM ${q(kv.tableName)} WHERE key GLOB '$settings_[0-9]*'`)
+      .first()
+    return Number(row?.n ?? 0)
+  } catch {
+    return 0
+  }
+}
+
 // Field-by-field compare of two migration arrays. Only `name` + `sql` matter
 // semantically — metadata fields could differ harmlessly. Explicit loop avoids
 // JSON.stringify key-order footguns.
@@ -144,11 +179,29 @@ app.get('/_teeny/migrate', async (c) => {
     tables: { kv: kv.tableName, migrations: helper.tableName },
   }
   // Function replacer: `$` sequences in user config (e.g. "$&", "$1") would otherwise
-  // be interpreted by String.prototype.replace semantics. Escaping `<` prevents a
-  // user-config string like "</script>" from breaking out of the inline <script> block.
-  const injected = JSON.stringify(data).replace(/</g, '\\u003c')
+  // be interpreted by String.prototype.replace semantics. `<` → \u003c prevents a
+  // user-config string like "</script>" from breaking out of the inline <script>
+  // block. U+2028/U+2029 → escape prevents them (valid JSON, invalid JS line term)
+  // from breaking the inline <script> parse.
+  const injected = JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
   const html = MIGRATE_UI_HTML.replace('__CONFIG_DATA__', () => injected)
-  return c.html(html)
+  return c.html(html, 200, {
+    // Clickjacking + defense-in-depth CSP. Inline <script> / <style> are needed
+    // because the entire UI ships as one HTML blob; tighten if that ever changes.
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy':
+      "default-src 'none'; " +
+      "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " +
+      "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; " +
+      "font-src https://fonts.gstatic.com; " +
+      "connect-src 'self'; " +
+      "img-src 'self' data:; " +
+      "frame-ancestors 'none'; " +
+      "base-uri 'none'",
+  })
 })
 
 // Status: metadata-table presence + applied count + next index + config sync.
@@ -165,7 +218,7 @@ app.get('/_teeny/migrate/status', async (c) => {
   let nextIndex = 0
 
   try {
-    await c.env.TEENY_PRIMARY_DB.prepare(`SELECT 1 FROM "${kvTable}" LIMIT 1`).first()
+    await c.env.TEENY_PRIMARY_DB.prepare(`SELECT 1 FROM ${q(kvTable)} LIMIT 1`).first()
     kvReady = true
   } catch { /* table missing */ }
 
@@ -178,10 +231,10 @@ app.get('/_teeny/migrate/status', async (c) => {
       .prepare(
         `SELECT
            COUNT(*) AS n,
-           (SELECT name FROM "${migrationsTable}" ORDER BY id DESC LIMIT 1) AS last,
-           (SELECT MAX(CAST(substr(name,1,4) AS INTEGER)) FROM "${migrationsTable}"
+           (SELECT name FROM ${q(migrationsTable)} ORDER BY id DESC LIMIT 1) AS last,
+           (SELECT MAX(CAST(substr(name,1,4) AS INTEGER)) FROM ${q(migrationsTable)}
               WHERE name GLOB '[0-9][0-9][0-9][0-9]_*') AS maxIdx
-         FROM "${migrationsTable}"`,
+         FROM ${q(migrationsTable)}`,
       )
       .first()
     migrationsReady = true
@@ -191,19 +244,32 @@ app.get('/_teeny/migrate/status', async (c) => {
   } catch { /* table missing */ }
 
   // Config sync: does the imported config (worker's config.js) match what's applied to D1?
-  // "not-applied" means the DB has never been bootstrapped from any config (fresh install
-  // or setup-done-but-never-applied). "in-sync" / "out-of-sync" are self-explanatory.
+  // "not-applied" = DB has never been bootstrapped from any config.
   let configSync = 'not-applied'
-  let appliedVersion = null
   if (kvReady && migrationsReady) {
     const applied = await getAppliedSettings(c)
     if (applied) {
-      appliedVersion = applied.version ?? null
       try {
         const { migrations } = generateMigrations(config, applied, 0)
         configSync = migrations.length === 0 ? 'in-sync' : 'out-of-sync'
       } catch { configSync = 'out-of-sync' }
     }
+  }
+
+  // applyCount is our drift token: MigrationHelperRaw.apply() inserts a fresh
+  // `$settings_<Date.now()>` KV row on every call, so counting those rows
+  // gives a monotonic "number of applies" that advances for every path
+  // (auto-migrate, custom SQL, mark-applied). Can't use `$settings.version`
+  // because core's validateSettingsChange.ts:27 pins it at 0 (see
+  // packages/teenybase/plans/validate-settings-version-bug.md).
+  let applyCount = 0
+  if (kvReady) {
+    try {
+      const row = await c.env.TEENY_PRIMARY_DB
+        .prepare(`SELECT COUNT(*) AS n FROM "${kvTable}" WHERE key GLOB '$settings_[0-9]*'`)
+        .first()
+      applyCount = Number(row?.n ?? 0)
+    } catch { /* table missing */ }
   }
 
   return c.json({
@@ -212,13 +278,13 @@ app.get('/_teeny/migrate/status', async (c) => {
     lastName,
     nextIndex,
     configSync,
-    appliedVersion,
+    applyCount,
   })
 })
 
 // Preview only. Baseline is whatever's applied to D1 (not the imported config),
 // so first-time deploys correctly show full-create migrations. Returns the
-// baselineVersion the client echoes back on /apply-diff for drift detection.
+// applyCount the client echoes back on /apply-diff for drift detection.
 app.post('/_teeny/migrate/generate', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
@@ -230,9 +296,9 @@ app.post('/_teeny/migrate/generate', async (c) => {
     const { migrations, extraLogs, changes } = generateMigrations(stripManagedFields(next), prev, startIndex)
     return c.json({
       migrations, extraLogs, changes,
-      // Null for a fresh DB. Client echoes back on /apply-diff so server can
-      // detect if someone else applied between preview and apply.
-      baselineVersion: prev?.version ?? null,
+      // Snapshot of the apply counter the client echoes back on apply-diff.
+      // If it changed between preview and apply, someone else applied → DRIFT.
+      applyCount: await getApplyCount(c),
     })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
@@ -256,42 +322,43 @@ app.post('/_teeny/migrate/setup', async (c) => {
 //   1. Auto migrations    — isCustom:false, approvedMigrations = what /generate returned.
 //                           Server recomputes + compares against approvedMigrations (drift check).
 //   2. Custom SQL override — isCustom:true, approvedMigrations = [{name, sql}] the user edited.
-//                           Server trusts user's migrations; only baselineVersion drift check applies.
+//                           Server trusts user's migrations; only applyCount drift check applies.
 //   3. Mark config.js as applied — isCustom:true, approvedMigrations = [].
 //                           No SQL runs; $settings advances to match the edited config.
 //                           Use when D1 already matches config.js (post manual SQL, backup restore, etc).
 //
-// In ALL patterns: `baselineVersion` (from /generate response) is compared to current
-// $settings.version. Mismatch means someone else applied between preview and apply → DRIFT.
+// In ALL patterns: `applyCount` (from /generate or /status) is compared to a
+// fresh read. If the count advanced, someone else applied between preview and
+// apply → DRIFT.
 app.post('/_teeny/migrate/apply-diff', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
-  if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, startIndex?, approvedMigrations, isCustom?, baselineVersion? }' }, 400)
+  if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, approvedMigrations, startIndex?, isCustom?, applyCount? }' }, 400)
   const startIndex = Number.isFinite(body?.startIndex) ? Math.max(0, body.startIndex | 0) : 0
   const approved = Array.isArray(body?.approvedMigrations) ? body.approvedMigrations : null
   if (!approved) return c.json({ error: 'approvedMigrations array is required (send the migrations the user confirmed; empty array marks config as applied without running any SQL)' }, 400)
   const isCustom = body?.isCustom === true
-  // Client sends number or null. `undefined` means client forgot to send it; treat as null (fresh DB).
-  const baselineVersion = (typeof body?.baselineVersion === 'number') ? body.baselineVersion : null
+  const clientApplyCount = (typeof body?.applyCount === 'number') ? body.applyCount : null
 
   const { helper } = getAdminDb(c)
   try {
-    const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
-    const currentVersion = prev?.version ?? null
-
-    // Baseline drift: if $settings has been updated between preview and apply, reject.
-    // Applies to all three call patterns above — someone else may have run a migration.
-    if (currentVersion !== baselineVersion) {
+    // Drift: applyCount (count of `$settings_<ts>` KV rows) advances by 1 on every
+    // apply() call — including mark-applied. If it's shifted since the client got
+    // its baseline, someone else applied in between. Applies to all three call patterns.
+    const serverApplyCount = await getApplyCount(c)
+    if (clientApplyCount !== null && serverApplyCount !== clientApplyCount) {
       return c.json({
         error: 'Database state changed since preview was generated (another apply ran). Click Generate preview again.',
         code: 'DRIFT',
       }, 409)
     }
 
+    const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
     const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
-    // resolvedNext is null if the edited config equals prev — nothing to record; treat as no-op success.
+    // resolvedNext is null when the stripped edited config equals prev — no change
+    // to record. Tell the client so the UI can suppress the "update config.js" prompt.
     if (!resolvedNext) {
-      return c.json({ applied: [], migrations: [], changes: changes ?? null, extraLogs: extraLogs ?? [], note: 'Already in sync.' })
+      return c.json({ applied: [], migrations: [], changes: null, extraLogs: extraLogs ?? [], note: 'Already in sync.', alreadyInSync: true })
     }
 
     // Non-custom path: second drift check — approvedMigrations must match the recompute.
@@ -324,7 +391,7 @@ async function buildClearSql(c) {
   const allTables = (rows?.results ?? []).map(r => r.name)
   const names = allTables.filter(n => !n.startsWith('_') || teenybaseInternal.has(n))
   const skipped = allTables.filter(n => n.startsWith('_') && !teenybaseInternal.has(n))
-  const stmts = names.map(n => `DROP TABLE IF EXISTS "${n}"`)
+  const stmts = names.map(n => `DROP TABLE IF EXISTS ${q(n)}`)
   // Preview SQL includes the pragma wrapping the /clear endpoint actually runs,
   // so what the user confirms in the modal is what executes.
   const sql = stmts.length

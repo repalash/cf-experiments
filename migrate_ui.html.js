@@ -459,14 +459,18 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
   $('showAppliedBtn').addEventListener('click', () => openPasteConfigModal());
 
   $('markAppliedBtn').addEventListener('click', async () => {
-    // Fetch a fresh $settings.version right before submitting so the server's
-    // drift check has a tight window. If a concurrent apply lands between our
-    // status fetch and the server's read, server rejects with 409.
+    // Fetch a fresh applyCount right before submitting so the server's drift
+    // check has a tight window. If a concurrent apply lands between our status
+    // fetch and the server's read, server rejects with 409.
     let baseline = null;
     try {
       const r = await fetch('./migrate/status', { credentials: 'same-origin' });
-      if (r.ok) baseline = (await r.json()).appliedVersion ?? null;
+      if (r.ok) baseline = (await r.json()).applyCount ?? null;
     } catch {}
+    if (baseline === null) {
+      alert('Could not read current apply state — aborting so we don\'t submit without drift protection. Refresh and try again.');
+      return;
+    }
 
     showModal({
       title: 'Mark config.js as applied',
@@ -490,7 +494,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
               startIndex: 0,
               approvedMigrations: [],
               isCustom: true,
-              baselineVersion: baseline,
+              applyCount: baseline,
             }),
           });
           const data = await res.json();
@@ -499,7 +503,10 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
             return;
           }
           await refreshStatus();
-          alert('Marked as applied. $settings advanced to match config.js.');
+          // Inline confirmation — replaces the older alert(). The mismatch panel
+          // hides itself automatically once status reports in-sync, so the user
+          // gets visual feedback without a blocking dialog.
+          $('statusNote').innerHTML = '<div class="ok">Marked as applied. <code>$settings</code> advanced to match <code>config.js</code>.</div>';
         } catch (e) {
           alert('Failed: ' + e.message);
         }
@@ -815,24 +822,37 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
                 ...lastDiffPayload,
                 approvedMigrations,
                 isCustom,
-                baselineVersion: data.baselineVersion ?? null,
+                applyCount: data.applyCount ?? null,
               }),
             });
             const result = await res.json();
             if (!res.ok) {
+              // Show the error inline above the preview; do NOT wipe the editor —
+              // the user's in-flight SQL edits stay intact for another attempt.
               const msg = result.code === 'DRIFT'
                 ? result.error
                 : ('Apply failed: ' + (result.error || 'HTTP ' + res.status));
-              diffOutput.innerHTML = '<div class="err">' + esc(msg) + '</div>';
+              const errEl = document.createElement('div');
+              errEl.className = 'err';
+              errEl.textContent = msg;
+              diffOutput.insertBefore(errEl, diffOutput.firstChild);
+              $('applyDiffStatus').textContent = '';
+              if (btn) btn.disabled = false;
               return;
             }
             const appliedNames = (result.applied || []).join(', ');
+            const alreadySynced = result.alreadyInSync === true;
             const summary = result.applied?.length
               ? 'Applied ' + result.applied.length + ' migration(s): ' + esc(appliedNames) + '.'
-              : 'Marked config as applied (no SQL ran).';
-            diffOutput.innerHTML = '<div class="ok">' + summary + ' Copy the config into worker.js and redeploy to keep things in sync.</div>';
+              : (alreadySynced ? 'Already in sync — nothing to apply.' : 'Marked config as applied (no SQL ran).');
+            const tail = alreadySynced ? '' : ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.';
+            diffOutput.innerHTML = '<div class="ok">' + summary + tail + '</div>';
             await refreshStatus();
-            await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
+            // Only show the copy-config modal when a real migration ran. Skip
+            // it for mark-applied / already-in-sync — nothing new to paste.
+            if (!alreadySynced && result.applied?.length) {
+              await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
+            }
           } catch (e) {
             const s = $('applyDiffStatus'); if (s) s.textContent = '';
             const b = $('applyDiffBtn'); if (b) b.disabled = false;
