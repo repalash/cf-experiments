@@ -30,3 +30,32 @@ export function migrationsEqual(a, b) {
   }
   return true
 }
+
+// Factory for the admin-route middleware. Returns a Hono middleware that:
+//   1. Rejects cross-origin POSTs (CSRF) — Basic auth is auto-sent by browsers
+//      on credentialed cross-origin requests, so this is load-bearing. The
+//      Sec-Fetch-Site header is set by all modern browsers and cannot be forged
+//      from JS. Missing header (curl/non-browser) → allow. `none` (top-level
+//      navigation, i.e. opening /_teeny/migrate in a new tab) → allow.
+//   2. Checks D1 binding (except the HTML page itself, which should still serve
+//      so the user can see a "binding missing" message in the UI).
+//   3. Enforces HTTP Basic auth against the supplied `user` / `password`.
+export function createAdminGate(user, password) {
+  const expected = 'Basic ' + btoa(`${user}:${password}`)
+  return async function adminGate(c, next) {
+    const sfs = c.req.header('sec-fetch-site')
+    if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
+      return c.json({ error: 'Cross-origin admin requests rejected (CSRF protection).' }, 403)
+    }
+    if (!c.env.TEENY_PRIMARY_DB && c.req.path !== '/_teeny/migrate') {
+      return c.json({ error: 'D1 binding TEENY_PRIMARY_DB is not configured. Settings → Bindings → Add D1 database.' }, 500)
+    }
+    if ((c.req.header('authorization') || '') !== expected) {
+      return new Response('Authentication required', {
+        status: 401,
+        headers: { 'www-authenticate': 'Basic realm="Teeny Migrations", charset="UTF-8"' },
+      })
+    }
+    return next()
+  }
+}

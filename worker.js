@@ -34,55 +34,14 @@ import {
 } from './teenybase_lib_0.0.15.js'
 import { config } from './config.js'
 import { renderMigrateUI } from './migrate_ui.html.js'
-import { q, stripManagedFields, migrationsEqual } from './worker-utils.js'
+import { q, stripManagedFields, migrationsEqual, createAdminGate } from './worker-utils.js'
 
-// HTTP Basic auth credentials.
-// NOTE: ASCII only — btoa() throws on non-Latin-1 chars. If you need non-ASCII,
-// pre-encode the whole `Basic <base64>` string or switch to a different auth scheme.
+// HTTP Basic auth credentials. Change before deploying.
+// NOTE: ASCII only — btoa() throws on non-Latin-1 chars.
 const MIGRATE_UI_USER = 'admin'
 const MIGRATE_UI_PASSWORD = 'password'
-const DEFAULT_PASSWORD = 'change-me'  // sentinel so we can detect "never edited"
 
-// Shared gate for every admin route. Checks, in order:
-//   1. Password wasn't left at the default (refuse to serve until edited).
-//   2. D1 binding is present — except for GET /_teeny/migrate itself, which is
-//      the HTML page that tells the user how to fix missing bindings.
-//   3. Cross-origin POST guard (CSRF). Basic auth is auto-sent by browsers on
-//      credentialed cross-origin requests, so without this check an attacker
-//      page could trigger destructive admin actions.
-//   4. HTTP Basic auth matches MIGRATE_UI_USER / MIGRATE_UI_PASSWORD.
-async function adminGate(c, next) {
-  if (MIGRATE_UI_PASSWORD === DEFAULT_PASSWORD) {
-    return c.html(
-      '<!doctype html><meta charset=utf-8><title>Admin locked</title>' +
-      '<style>body{font:15px/1.5 system-ui;max-width:560px;margin:80px auto;padding:0 20px;background:#0c0d11;color:#e5e7eb}h1{color:#ff8a3d}</style>' +
-      '<h1>Admin UI locked</h1>' +
-      '<p>Edit <code>MIGRATE_UI_PASSWORD</code> in <code>worker.js</code> to something other than the default before using the admin UI.</p>',
-      503,
-    )
-  }
-  if (!c.env.TEENY_PRIMARY_DB && c.req.path !== '/_teeny/migrate') {
-    return c.json({ error: 'D1 binding TEENY_PRIMARY_DB is not configured. Settings → Bindings → Add D1 database.' }, 500)
-  }
-  // CSRF: reject requests whose browser-set Sec-Fetch-Site header indicates
-  // cross-origin or cross-site. Sec-Fetch-Site is sent by all modern browsers
-  // and cannot be forged from JS. Missing header → likely non-browser (curl,
-  // local dev) → allow. `none` is top-level navigation (opening /_teeny/migrate
-  // directly) → allow.
-  const sfs = c.req.header('sec-fetch-site')
-  if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
-    return c.json({ error: 'Cross-origin admin requests rejected (CSRF protection).' }, 403)
-  }
-  const header = c.req.header('authorization') || ''
-  const expected = 'Basic ' + btoa(`${MIGRATE_UI_USER}:${MIGRATE_UI_PASSWORD}`)
-  if (header !== expected) {
-    return new Response('Authentication required', {
-      status: 401,
-      headers: { 'www-authenticate': 'Basic realm="Teeny Migrations", charset="UTF-8"' },
-    })
-  }
-  return next()
-}
+const adminGate = createAdminGate(MIGRATE_UI_USER, MIGRATE_UI_PASSWORD)
 
 // Throwaway, superadmin-by-construction DB for admin endpoints. Mirrors the CLI's
 // $DatabaseNode pattern: raw D1 adapter + kv + migrationHelper, never touches user

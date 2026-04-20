@@ -44,7 +44,7 @@ Before uploading, delete `teenybase_lib_*.js.map` (or hand-pick the files you dr
 
 Open the files you downloaded locally and change these values before uploading:
 
-- **`worker.js`** — `MIGRATE_UI_PASSWORD` (top of file). Required — the worker refuses to serve `/_teeny/migrate*` while this is the default `'change-me'`. Username is `admin` (or change `MIGRATE_UI_USER` too).
+- **`worker.js`** — `MIGRATE_UI_PASSWORD` (top of file). This is the sole gate on `/_teeny/migrate*`, so use something non-guessable. Username is `admin` (or change `MIGRATE_UI_USER` too).
 - **`config.js`** — `jwtSecret`: replace the placeholder with a long random string. This signs user JWTs; anyone who knows it can forge tokens.
 - **`config.js`** — `appUrl`: set to your worker's URL (e.g. `https://<name>.<subdomain>.workers.dev`).
 
@@ -98,7 +98,6 @@ Custom SQL requires at least one successful config-diff apply first (so there's 
 ## Troubleshooting
 
 - **"D1 binding TEENY_PRIMARY_DB is not configured"** — add the binding in step 2 and redeploy.
-- **"Admin UI locked"** on `/_teeny/migrate`** — you didn't change `MIGRATE_UI_PASSWORD` from the default. Edit `worker.js`, save, redeploy.
 - **Basic-auth prompt won't accept new password** — browsers cache Basic-auth creds per origin. Close all browser windows for the origin, or use a private/incognito window.
 - **Status shows "Config: mismatch" after apply** — you applied via the UI but haven't updated `config.js` yet. Click "Show config to paste into worker.js" in the mismatch panel.
 - **Status shows "Config: mismatch" and Sync-from-config.js preview contains DROPs** — `config.js` is *older* than what D1 has. Use "Show config to paste into worker.js" instead; don't apply the DROP preview.
