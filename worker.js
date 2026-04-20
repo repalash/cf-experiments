@@ -194,9 +194,11 @@ app.get('/_teeny/migrate/status', async (c) => {
   // "not-applied" means the DB has never been bootstrapped from any config (fresh install
   // or setup-done-but-never-applied). "in-sync" / "out-of-sync" are self-explanatory.
   let configSync = 'not-applied'
+  let appliedVersion = null
   if (kvReady && migrationsReady) {
     const applied = await getAppliedSettings(c)
     if (applied) {
+      appliedVersion = applied.version ?? null
       try {
         const { migrations } = generateMigrations(config, applied, 0)
         configSync = migrations.length === 0 ? 'in-sync' : 'out-of-sync'
@@ -210,11 +212,13 @@ app.get('/_teeny/migrate/status', async (c) => {
     lastName,
     nextIndex,
     configSync,
+    appliedVersion,
   })
 })
 
 // Preview only. Baseline is whatever's applied to D1 (not the imported config),
-// so first-time deploys correctly show full-create migrations.
+// so first-time deploys correctly show full-create migrations. Returns the
+// baselineVersion the client echoes back on /apply-diff for drift detection.
 app.post('/_teeny/migrate/generate', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
@@ -224,7 +228,12 @@ app.post('/_teeny/migrate/generate', async (c) => {
   try {
     const prev = await getAppliedSettings(c)
     const { migrations, extraLogs, changes } = generateMigrations(stripManagedFields(next), prev, startIndex)
-    return c.json({ migrations, extraLogs, changes })
+    return c.json({
+      migrations, extraLogs, changes,
+      // Null for a fresh DB. Client echoes back on /apply-diff so server can
+      // detect if someone else applied between preview and apply.
+      baselineVersion: prev?.version ?? null,
+    })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
   }
@@ -243,34 +252,59 @@ app.post('/_teeny/migrate/setup', async (c) => {
   }
 })
 
+// Three call patterns into one endpoint, distinguished by the body:
+//   1. Auto migrations    — isCustom:false, approvedMigrations = what /generate returned.
+//                           Server recomputes + compares against approvedMigrations (drift check).
+//   2. Custom SQL override — isCustom:true, approvedMigrations = [{name, sql}] the user edited.
+//                           Server trusts user's migrations; only baselineVersion drift check applies.
+//   3. Mark config.js as applied — isCustom:true, approvedMigrations = [].
+//                           No SQL runs; $settings advances to match the edited config.
+//                           Use when D1 already matches config.js (post manual SQL, backup restore, etc).
+//
+// In ALL patterns: `baselineVersion` (from /generate response) is compared to current
+// $settings.version. Mismatch means someone else applied between preview and apply → DRIFT.
 app.post('/_teeny/migrate/apply-diff', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
-  if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, startIndex? }' }, 400)
+  if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, startIndex?, approvedMigrations, isCustom?, baselineVersion? }' }, 400)
   const startIndex = Number.isFinite(body?.startIndex) ? Math.max(0, body.startIndex | 0) : 0
-
   const approved = Array.isArray(body?.approvedMigrations) ? body.approvedMigrations : null
-  if (!approved) return c.json({ error: 'approvedMigrations array is required (send the migrations the user confirmed)' }, 400)
+  if (!approved) return c.json({ error: 'approvedMigrations array is required (send the migrations the user confirmed; empty array marks config as applied without running any SQL)' }, 400)
+  const isCustom = body?.isCustom === true
+  // Client sends number or null. `undefined` means client forgot to send it; treat as null (fresh DB).
+  const baselineVersion = (typeof body?.baselineVersion === 'number') ? body.baselineVersion : null
 
   const { helper } = getAdminDb(c)
   try {
     const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
-    const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
+    const currentVersion = prev?.version ?? null
 
-    // Drift guard: if DB state shifted between preview and apply, the recomputed
-    // set won't match what the user saw. Reject — never apply something unexpected.
-    if (!migrationsEqual(approved, migrations)) {
+    // Baseline drift: if $settings has been updated between preview and apply, reject.
+    // Applies to all three call patterns above — someone else may have run a migration.
+    if (currentVersion !== baselineVersion) {
       return c.json({
-        error: 'Database state changed since preview was generated. Click Generate preview again to see current state.',
+        error: 'Database state changed since preview was generated (another apply ran). Click Generate preview again.',
         code: 'DRIFT',
       }, 409)
     }
 
-    if (!migrations.length) {
-      return c.json({ applied: [], migrations: [], changes, extraLogs, note: 'No changes to apply.' })
+    const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
+    // resolvedNext is null if the edited config equals prev — nothing to record; treat as no-op success.
+    if (!resolvedNext) {
+      return c.json({ applied: [], migrations: [], changes: changes ?? null, extraLogs: extraLogs ?? [], note: 'Already in sync.' })
     }
-    const applied = await helper.apply(migrations, resolvedNext)
-    return c.json({ applied, migrations, changes, extraLogs })
+
+    // Non-custom path: second drift check — approvedMigrations must match the recompute.
+    // Custom path skips this (user explicitly edited the SQL).
+    if (!isCustom && !migrationsEqual(approved, migrations)) {
+      return c.json({
+        error: 'Preview SQL no longer matches. Click Generate preview again.',
+        code: 'DRIFT',
+      }, 409)
+    }
+
+    const applied = await helper.apply(approved, resolvedNext)
+    return c.json({ applied, migrations: approved, changes, extraLogs })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
   }
