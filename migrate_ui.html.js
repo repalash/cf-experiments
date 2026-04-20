@@ -415,6 +415,17 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
 
   function pretty(obj) { return JSON.stringify(obj, null, 2); }
   function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+  // Heuristic destructive-op detector — shared by the apply-diff and custom-SQL confirm modals.
+  // Intentionally broad: flags DROP TABLE / COLUMN / INDEX / VIEW / TRIGGER, ALTER ... DROP,
+  // TRUNCATE, and DELETE FROM. The regex is scanned per line so multiline SQL doesn't mask it.
+  function looksDestructive(sql) {
+    return String(sql).split(/\r?\n/).some(line =>
+      /(^|\W)(DROP\s+(TABLE|COLUMN|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE\s+\w+\s+DROP|TRUNCATE|DELETE\s+FROM)/i.test(line)
+    );
+  }
+  function isEmptyOrCommentsOnly(sql) {
+    return String(sql).split(/\r?\n/).every(l => { const t = l.trim(); return !t || t.startsWith('--'); });
+  }
 
   const ICON_COPY = '&#x1F4CB;';
   const ICON_DOWNLOAD = '&#x2B07;';
@@ -796,7 +807,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
         : (editorSql ? [{ name: customName, sql: editorSql }] : []);
 
       const effective = isCustom ? approvedMigrations : migrations;
-      const destructive = /(^|\W)(DROP\s+TABLE|DROP\s+COLUMN|ALTER\s+TABLE\s+\w+\s+DROP|TRUNCATE)/i.test(effective.map(m => m.sql).join('\n'));
+      const destructive = looksDestructive(effective.map(m => m.sql).join('\n'));
       const modalTitle = approvedMigrations.length === 0
         ? 'Mark config as applied (no SQL will run)'
         : (isCustom ? 'Apply custom SQL' : 'Apply ' + migrations.length + ' migration' + (migrations.length === 1 ? '' : 's') + ' to D1');
@@ -868,10 +879,10 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
     const rawName = $('customName').value.trim();
     const rawSql = sqlEditor.getValue().trim();
     if (!rawName) { alert('Give the migration a name, e.g. my_fix.sql'); return; }
-    if (!rawSql || rawSql.startsWith('--') && rawSql.split('\n').every(l => l.trim().startsWith('--') || !l.trim())) { alert('SQL body is empty.'); return; }
+    if (!rawSql || isEmptyOrCommentsOnly(rawSql)) { alert('SQL body is empty.'); return; }
 
     const name = rawName.endsWith('.sql') ? rawName : (rawName + '.sql');
-    const destructive = /(^|\W)(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE\s+FROM\s+(?!.*WHERE))/i.test(rawSql);
+    const destructive = looksDestructive(rawSql);
 
     showModal({
       title: 'Apply custom SQL as "' + name + '"',

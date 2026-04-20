@@ -34,6 +34,9 @@ import {
 import { config } from './config.js'
 import { MIGRATE_UI_HTML } from './migrate_ui.html.js'
 
+// HTTP Basic auth credentials.
+// NOTE: ASCII only — btoa() throws on non-Latin-1 chars. If you need non-ASCII,
+// pre-encode the whole `Basic <base64>` string or switch to a different auth scheme.
 const MIGRATE_UI_USER = 'admin'
 const MIGRATE_UI_PASSWORD = 'change-me'
 const DEFAULT_PASSWORD = 'change-me'  // sentinel so we can detect "never edited"
