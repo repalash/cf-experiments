@@ -53,7 +53,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
     --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-    --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 18px;
+    --fs-xs: 13px; --fs-sm: 14px; --fs-md: 15px; --fs-lg: 17px; --fs-xl: 19px;
   }
 
   /* ---- Base ---- */
@@ -141,9 +141,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
 
   .status-msg { color: var(--text-3); font-size: var(--fs-sm); }
 
-  /* ---- Banners (warn/err/ok) ---- */
-  /* Parent panels use flex-gap, so banners carry NO margin — space is owned
-     by the container. This removes every past margin-bottom quirk. */
+  /* ---- Banners (warn/err/ok) — parent panels use flex-gap, so banners carry no margin ---- */
   .warn, .err, .ok {
     padding: 10px 12px;
     border-radius: var(--r-sm);
@@ -154,16 +152,16 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
   .err  { background: var(--err-bg);  border-color: var(--err-border);  color: var(--err); white-space: pre-wrap; }
   .ok   { background: var(--ok-bg);   border-color: var(--ok-border);   color: var(--ok); }
 
-  /* Dynamic content area owns its own gap stack. */
   #diffOutput { display: flex; flex-direction: column; gap: var(--s-3); }
   #diffOutput:empty { display: none; }
 
   /* ---- Diff items ---- */
-  .diff-item { padding: 4px 0; font-size: var(--fs-sm); }
+  /* Structured diff list — tighter than body prose so table/field entries read as a dense catalog. */
+  .diff-item { padding: 3px 0; font-size: var(--fs-sm); line-height: 1.35; }
   .diff-add  { color: var(--ok); }
   .diff-drop { color: var(--err); }
   .diff-mod  { color: var(--warn); }
-  .diff-sub  { padding-left: var(--s-6); color: var(--text-3); font-size: var(--fs-xs); }
+  .diff-sub  { padding-left: var(--s-6); color: var(--text-3); font-size: var(--fs-xs); line-height: 1.35; }
 
   /* ---- Disclosure <details> ---- */
   details {
@@ -291,7 +289,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
 </header>
 <main>
 
-  <!-- Routes (shown in dashboard after deploy, same set the CLI prints) -->
+  <!-- Routes -->
   <div class="panel">
     <h2>Routes</h2>
     <div class="routes">
@@ -423,7 +421,6 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
   configEditor.setValue(pretty(PREV_CONFIG), -1);
   $('resetBtn').addEventListener('click', () => configEditor.setValue(pretty(PREV_CONFIG), -1));
 
-  // Sync: load the imported config.js into the editor and trigger a preview.
   $('syncBtn').addEventListener('click', () => {
     configEditor.setValue(pretty(IMPORTED_CONFIG), -1);
     $('generateBtn').click();
@@ -489,8 +486,10 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
           const res = await fetch('./migrate/clear', { method: 'POST', credentials: 'same-origin' });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-          $('clearStatus').textContent = 'Dropped ' + (data.dropped ?? 0) + ' table(s).';
+          $('clearStatus').textContent = 'Dropped ' + (data.dropped ?? 0) + ' table(s). Run Setup above to reinitialize.';
           await refreshStatus();
+          // Setup panel just became visible — pull the user's eye there.
+          $('setupPanel').scrollIntoView({ behavior: 'smooth', block: 'center' });
         } catch (e) {
           $('clearStatus').textContent = '';
           alert('Clear failed: ' + e.message);
@@ -722,6 +721,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
             '<p class="hint" style="margin-top:12px">After applying, update <code>config.js</code> in the Worker editor to match the edited config and redeploy — otherwise the running worker and D1 schema will drift.</p>',
           destructive,
           onConfirm: async () => {
+            const btn = $('applyDiffBtn'); if (btn) btn.disabled = true;
             $('applyDiffStatus').textContent = 'Applying…';
             try {
               const res = await fetch('./migrate/apply-diff', {
@@ -745,7 +745,9 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
               // Open the copy-config modal so the user doesn't forget this step.
               await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
             } catch (e) {
-              $('applyDiffStatus').textContent = '';
+              // diffOutput may have been swapped out above; #applyDiffStatus/applyDiffBtn might no longer exist.
+              const s = $('applyDiffStatus'); if (s) s.textContent = '';
+              const b = $('applyDiffBtn'); if (b) b.disabled = false;
               alert('Apply failed: ' + e.message);
             }
           },

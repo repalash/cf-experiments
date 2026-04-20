@@ -1,10 +1,21 @@
 # cf-ui-sample
 
-A teenybase-powered Cloudflare Worker you can deploy **entirely from the Cloudflare dashboard** — no wrangler, no Node, no build step. Download this folder, upload its contents in the dashboard editor, bind a D1 database, add one secret, done.
+A teenybase-powered Cloudflare Worker you can deploy **entirely from the Cloudflare dashboard** — no wrangler, no Node, no build step. Download this folder, upload its contents in the dashboard editor, bind a D1 database, done.
 
 You get:
 - A working teenybase API with `users` + `notes` tables and JWT auth.
-- A password-gated migration admin page at `/_teeny/migrate` that runs the teenybase CLI's core workflow in your browser: diff your config against the running schema, apply migrations to D1, run ad-hoc SQL, all tracked in `_db_migrations`.
+- A password-gated migration admin page at `/_teeny/migrate` that runs the teenybase CLI's core workflow in your browser: diff your config against the running schema, apply migrations to D1, run custom SQL, all tracked in `_db_migrations`.
+
+## 0. Get the folder
+
+Clone the monorepo:
+
+```bash
+git clone https://github.com/blitzdotdev/teenybase.git
+cd teenybase/packages/cf-ui-sample
+```
+
+…or download this folder's files directly from the GitHub web UI (download each file or use the GitHub "Download ZIP" option and extract).
 
 ## Files in this folder
 
@@ -22,56 +33,92 @@ Before uploading, delete `teenybase_lib_*.js.map` (or hand-pick the files you dr
 ## Step-by-step
 
 ### 1. Create the Worker
-- **Workers & Pages → Create → Create Worker.** Use the **Hello world** template, skip the git repo option, name it, deploy.
+**Workers & Pages → Create → Create Worker.** Use the **Hello world** template, skip the git repo option, name it, deploy.
 
 ### 2. Add the D1 binding
-- **Settings → Bindings → Add Binding → D1 database.**
-  - Variable name: **`TEENY_PRIMARY_DB`**
-  - D1 database: pick an existing one, or type a new name and press Enter to create.
+**Settings → Bindings → Add Binding → D1 database.**
+- Variable name: **`TEENY_PRIMARY_DB`**
+- D1 database: pick an existing one, or type a new name and press Enter to create.
 
-### 3. Upload the code
-- From the worker's overview, click **Edit code**.
-- In the left file panel, drag and drop every file from this folder (skip `teenybase_lib_*.js.map`).
+### 3. Edit configuration (mandatory before deploy)
 
-### 4. Set the admin password
-At the top of `worker.js` in the editor:
-```js
-const MIGRATE_UI_PASSWORD = 'change-me'
-```
-Change it. This is the sole gate on the `/_teeny/migrate*` routes — HTTP Basic auth, username `admin`.
+Open the files you downloaded locally and change these values before uploading:
+
+- **`worker.js`** — `MIGRATE_UI_PASSWORD` (top of file). Required — the worker refuses to serve `/_teeny/migrate*` while this is the default `'change-me'`. Username is `admin` (or change `MIGRATE_UI_USER` too).
+- **`config.js`** — `jwtSecret`: replace the placeholder with a long random string. This signs user JWTs; anyone who knows it can forge tokens.
+- **`config.js`** — `appUrl`: set to your worker's URL (e.g. `https://<name>.<subdomain>.workers.dev`).
+
+### 4. Upload the code
+From the worker's overview, click **Edit code**.
+
+**Primary path:** drag and drop every file from this folder into the left file panel (skip `teenybase_lib_*.js.map`).
+
+**Fallback if drag-drop fails** (Safari, large batches, etc.):
+- Click the `+` next to the file list → "Create new file" → name it exactly (e.g. `config.js`) → paste contents → save.
+- Repeat for every file.
+- For `migrations/`, first create the folder by typing `migrations/0000_create_table_users.sql` in the filename — the editor creates the folder automatically.
 
 ### 5. Deploy
 Click **Save and deploy**.
 
-### 6. Open the admin UI
-Visit `<your-worker-url>/_teeny/migrate`. Browser prompts for auth — username `admin`, password from step 4.
+### 6. Verify the API is reachable
+Before touching the admin UI, confirm the worker is serving:
+- `<worker-url>/api/v1/health` should return `{ok: true}` (or similar).
+- `<worker-url>/api/v1/doc/ui` should show the Swagger UI.
 
-You'll see a status bar. On first visit, `_ddb_internal_kv` and `_db_migrations` are both missing — a **Setup** panel appears. Click **Setup metadata tables** — a confirm dialog shows the DDL. Confirm.
+If those 404, check that the upload included all files and the deploy succeeded.
 
-### 7. Create your schema
-- The config editor shows your current running config. Since no migrations have been applied yet, the running config and D1 schema are out of sync (D1 is empty).
-- Click **Generate preview** — the structured diff shows the initial `users` and `notes` tables to create.
-- Click **Apply to D1** — confirm dialog shows all SQL that will run. Confirm.
+### 7. Open the admin UI
+Visit `<worker-url>/_teeny/migrate`. Browser prompts for auth — username `admin`, password from step 3.
 
-(Avoid pasting SQL directly into the D1 Console for initial setup. It skips the `_db_migrations` and `_ddb_internal_kv` writes the UI does, which then breaks the admin UI's state detection and future diffs.)
+On first visit the status bar shows `_ddb_internal_kv` and `_db_migrations` as missing; the **Setup** panel appears. Click **Setup metadata tables** → confirm → metadata is created.
 
-### 8. Iterating on schema
+### 8. Create your schema
+- The editor is pre-filled with your config.
+- Click **Generate preview**. The structured diff shows the initial `users` and `notes` tables to create.
+- Click **Apply to D1** → confirm → migrations run and are recorded in `_db_migrations`.
+- Apply the config back to `config.js` locally OR use the copy-config modal that appears (the UI guides you).
+
+> Don't paste SQL directly into the D1 Console during normal use. That skips `_db_migrations` / `_ddb_internal_kv` tracking and breaks the admin UI's drift detection.
+
+### 9. Iterating on schema
 1. Edit the config JSON in the editor — add a field, change a type, add a table.
-2. Click **Generate preview**. Review the structured diff and SQL files.
+2. Click **Generate preview**. Review the structured diff and the SQL files.
 3. Click **Apply to D1** — confirm modal shows exactly what will execute.
-4. **Update `config.js` in the Worker editor** to match, Save and Deploy. The D1 schema and `config.js` must stay in sync or runtime queries will break.
+4. Copy the new config from the post-apply modal → paste into `config.js` in the CF editor → **Save and deploy**. D1 and `config.js` must stay in sync.
 
-### 9. Custom SQL (data migrations, seeds, one-off fixes)
-- Give the migration a name (e.g. `fix_null_roles.sql`).
+### 10. Custom SQL (data migrations, seeds, one-off fixes)
+- Give the migration a name (e.g. `seed_admin.sql`). Names starting with `NNNN_` (four digits) are reserved for auto-generated migrations and will be rejected.
 - Type SQL.
-- Click **Apply & record** — confirm modal shows the SQL. Destructive SQL (DROP / TRUNCATE / unguarded DELETE) gets a red warning.
-- Recorded in `_db_migrations` with the next index, counts toward future diffs.
+- Click **Apply & record** — confirm modal shows the SQL. Destructive ops (`DROP`, `TRUNCATE`, unguarded `DELETE`) get a red warning.
+- Recorded in `_db_migrations` so it counts toward future-state tracking.
+
+Custom SQL requires at least one successful config-diff apply first (so there's a stored `$settings` baseline to pin to).
+
+## Troubleshooting
+
+- **"D1 binding TEENY_PRIMARY_DB is not configured"** — add the binding in step 2 and redeploy.
+- **"Admin UI locked"** on `/_teeny/migrate`** — you didn't change `MIGRATE_UI_PASSWORD` from the default. Edit `worker.js`, save, redeploy.
+- **Basic-auth prompt won't accept new password** — browsers cache Basic-auth creds per origin. Close all browser windows for the origin, or use a private/incognito window.
+- **Status shows "Config: mismatch" after apply** — you applied via the UI but haven't updated `config.js` yet. Click "Show config to paste into worker.js" in the mismatch panel.
+- **Status shows "Config: mismatch" and Sync-from-config.js preview contains DROPs** — `config.js` is *older* than what D1 has. Use "Show config to paste into worker.js" instead; don't apply the DROP preview.
+- **500 on `/api/v1/*` but `/_teeny/migrate` works** — `config.js` has a parse error. Fix it in the editor and redeploy. The admin UI stays reachable on purpose so you can recover.
+- **`_db_migrations` out of sync with actual D1 schema** — click Clear DB (danger zone) to drop everything, run Setup again, Apply. All data is lost.
+- **"Custom names cannot start with a 4-digit prefix"** — rename without the `NNNN_` prefix. Examples: `seed.sql`, `backfill_roles.sql`, `fix_20260420.sql`.
 
 ## Scope & limitations
 
-- **Single admin password** in `worker.js` gates the UI. Fine for a solo dev; not for shared access.
-- **Config must stay in sync with D1.** If `config.js` describes a schema that doesn't match D1, queries will fail at runtime. The UI reminds you after every apply.
+- **Single admin password** in `worker.js` gates the UI. Anyone who has it has full destructive DB access (including Clear DB). Rotate by editing the file and redeploying.
+- **Config must stay in sync with D1.** The UI shows a red "Config: mismatch" chip when they drift; resolve via the mismatch panel before continuing.
 - **POC-grade.** No multi-env story, no rollback, no automated tests.
+
+## How to add an admin endpoint
+
+Two places touch:
+
+1. **`worker.js`** — add the route near the others (they're all `app.get/post('/_teeny/migrate/…')`). The `adminGate` middleware (registered once at the top) handles password check + D1 binding + Basic auth — no boilerplate per handler. See the existing `/_teeny/migrate/status` as the simplest template. Update the endpoint-list comment at the top of the file.
+
+2. **`migrate_ui.html.js`** — if the UI needs to call it, add a `fetch('./migrate/…')` call inside the `<script>` block. Existing patterns: `refreshStatus` (GET returning JSON), the `applyDiffBtn` handler (POST with confirm modal).
 
 ## For maintainers (Node required)
 

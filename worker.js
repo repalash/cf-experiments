@@ -1,3 +1,26 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Endpoints served by this worker (grep target for "what exists"):
+//
+//   USER-FACING TEENYBASE API (via teenyHono, needs config.js to parse)
+//     /api/v1/table/{table}/[select|list|view/:id|insert|update|edit/:id|delete]
+//     /api/v1/table/{table}/auth/[sign-up|login-password|refresh-token|...]
+//     /api/v1/health             health check
+//     /api/v1/doc/ui             Swagger UI (OpenApiExtension)
+//     /api/v1/pocket/            admin CRUD UI (PocketUIExtension)
+//
+//   MIGRATION ADMIN UI (Basic-auth gated, independent of config.js validity)
+//     GET  /_teeny/migrate                  HTML admin page
+//     GET  /_teeny/migrate/status           metadata table presence + drift state
+//     GET  /_teeny/migrate/applied-config   stripped snapshot of what's in KV
+//     GET  /_teeny/migrate/clear-preview    SQL that /clear would execute
+//     POST /_teeny/migrate/generate         diff preview (no writes)
+//     POST /_teeny/migrate/setup            create _ddb_internal_kv + _db_migrations
+//     POST /_teeny/migrate/apply-diff       apply approved migrations to D1
+//     POST /_teeny/migrate/apply-custom     run arbitrary named SQL + record it
+//     POST /_teeny/migrate/clear            drop every user table
+//
+// ─────────────────────────────────────────────────────────────────────────────
+
 import {
   $Database,
   $DatabaseRawImpl,
@@ -13,8 +36,26 @@ import { MIGRATE_UI_HTML } from './migrate_ui.html.js'
 
 const MIGRATE_UI_USER = 'admin'
 const MIGRATE_UI_PASSWORD = 'change-me'
+const DEFAULT_PASSWORD = 'change-me'  // sentinel so we can detect "never edited"
 
-function requireBasicAuth(c) {
+// Shared gate for every admin route. Checks, in order:
+//   1. Password wasn't left at the default (refuse to serve until edited).
+//   2. D1 binding is present — except for GET /_teeny/migrate itself, which is
+//      the HTML page that tells the user how to fix missing bindings.
+//   3. HTTP Basic auth matches MIGRATE_UI_USER / MIGRATE_UI_PASSWORD.
+async function adminGate(c, next) {
+  if (MIGRATE_UI_PASSWORD === DEFAULT_PASSWORD) {
+    return c.html(
+      '<!doctype html><meta charset=utf-8><title>Admin locked</title>' +
+      '<style>body{font:15px/1.5 system-ui;max-width:560px;margin:80px auto;padding:0 20px;background:#0c0d11;color:#e5e7eb}h1{color:#ff8a3d}</style>' +
+      '<h1>Admin UI locked</h1>' +
+      '<p>Edit <code>MIGRATE_UI_PASSWORD</code> in <code>worker.js</code> to something other than the default before using the admin UI.</p>',
+      503,
+    )
+  }
+  if (!c.env.TEENY_PRIMARY_DB && c.req.path !== '/_teeny/migrate') {
+    return c.json({ error: 'D1 binding TEENY_PRIMARY_DB is not configured. Settings → Bindings → Add D1 database.' }, 500)
+  }
   const header = c.req.header('authorization') || ''
   const expected = 'Basic ' + btoa(`${MIGRATE_UI_USER}:${MIGRATE_UI_PASSWORD}`)
   if (header !== expected) {
@@ -23,7 +64,7 @@ function requireBasicAuth(c) {
       headers: { 'www-authenticate': 'Basic realm="Teeny Migrations", charset="UTF-8"' },
     })
   }
-  return null
+  return next()
 }
 
 // Throwaway, superadmin-by-construction DB for admin endpoints. Mirrors the CLI's
@@ -38,13 +79,18 @@ function getAdminDb(c) {
 }
 
 const app = teenyHono(async (c) => {
+  // Admin routes use their own $DatabaseRawImpl (see getAdminDb) and don't
+  // need the user-facing $Database. Skipping here means a typo in config.js
+  // only breaks /api/* routes — the admin UI stays reachable to fix it.
+  if (c.req.path.startsWith('/_teeny/migrate')) return null
   const db = new $Database(c, config, c.env.TEENY_PRIMARY_DB)
-  // Swagger UI at /api/v1/doc/ui and admin UI at /api/v1/pocket/
-  // — same as teenybase CLI's "deploy" output hints at.
   db.extensions.push(new OpenApiExtension(db, true))
   db.extensions.push(new PocketUIExtension(db))
   return db
 }, undefined, { logger: false, cors: true })
+
+app.use('/_teeny/migrate', adminGate)
+app.use('/_teeny/migrate/*', adminGate)
 
 // Read what has actually been applied to D1 (from the internal KV table's
 // $settings row). Returns undefined on a fresh DB — generateMigrations treats
@@ -54,38 +100,60 @@ async function getAppliedSettings(c) {
   return (await helper.dbSettings().catch(() => null)) ?? undefined
 }
 
+// Remove the fields teenybase auto-manages during apply — `version` (bumped
+// by generateMigrations) and `'//'` (comment it injects). validateSettingsChange
+// rejects manually-set `version`, so we must strip before passing user input
+// (editor content) into generateMigrations. Also used when pre-filling the
+// editor so users never see these fields in the first place.
+function stripManagedFields(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg
+  const { version, '//': _meta, ...clean } = cfg
+  return clean
+}
+
+// Field-by-field compare of two migration arrays. Only `name` + `sql` matter
+// semantically — metadata fields could differ harmlessly. Explicit loop avoids
+// JSON.stringify key-order footguns.
+function migrationsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.name !== b[i]?.name || a[i]?.sql !== b[i]?.sql) return false
+  }
+  return true
+}
+
 // Returns the currently-applied config, stripped of the fields teenybase
 // auto-manages (`version`, `'//'` comment) so it's drop-in ready to replace
 // the object in the user's worker-side config.js.
 app.get('/_teeny/migrate/applied-config', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   const applied = await getAppliedSettings(c)
   if (!applied) return c.json({ config: null })
-  const { version, '//': _meta, ...clean } = applied
-  return c.json({ config: clean })
+  return c.json({ config: stripManagedFields(applied) })
 })
 
 app.get('/_teeny/migrate', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
-  // Expose both configs to the UI: `applied` (what's in D1) drives the editor
-  // prefill and sync detection; `imported` is what the worker code thinks the
-  // schema should be (from config.js) — used by the "Sync from config.js" button.
+  // `applied` drives editor pre-fill and sync detection; `imported` is what
+  // worker.js's config.js declares — used by the "Sync from config.js" button.
+  // Both are stripped of auto-managed fields so the editor never shows version/'//'
+  // (and the user never tries to re-submit them, which validateSettingsChange rejects).
   const applied = await getAppliedSettings(c)
   const { kv, helper } = getAdminDb(c)
   const data = {
-    applied: applied ?? null,
-    imported: config,
+    applied: applied ? stripManagedFields(applied) : null,
+    imported: stripManagedFields(config),
     tables: { kv: kv.tableName, migrations: helper.tableName },
   }
-  const html = MIGRATE_UI_HTML.replace('__CONFIG_DATA__', JSON.stringify(data))
+  // Function replacer: `$` sequences in user config (e.g. "$&", "$1") would otherwise
+  // be interpreted by String.prototype.replace semantics. Escaping `<` prevents a
+  // user-config string like "</script>" from breaking out of the inline <script> block.
+  const injected = JSON.stringify(data).replace(/</g, '\\u003c')
+  const html = MIGRATE_UI_HTML.replace('__CONFIG_DATA__', () => injected)
   return c.html(html)
 })
 
 // Status: metadata-table presence + applied count + next index + config sync.
 app.get('/_teeny/migrate/status', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
 
-  // Names come from the helper/kv instances (single source of truth in teenybase).
   const { kv, helper } = getAdminDb(c)
   const kvTable = kv.tableName
   const migrationsTable = helper.tableName
@@ -102,16 +170,24 @@ app.get('/_teeny/migrate/status', async (c) => {
   } catch { /* table missing */ }
 
   try {
+    // `lastName` is the most recently applied migration (for display).
+    // `maxIdx` looks only at auto-generated (4-digit-prefixed) migrations so a
+    // custom SQL entry like `my_fix.sql` can't corrupt the next-index calculation.
+    // MAX() on alphabetical names would also break at 10000+, so we cast to INTEGER.
     const row = await c.env.TEENY_PRIMARY_DB
-      .prepare(`SELECT COUNT(*) AS n, MAX(name) AS last FROM "${migrationsTable}"`)
+      .prepare(
+        `SELECT
+           COUNT(*) AS n,
+           (SELECT name FROM "${migrationsTable}" ORDER BY id DESC LIMIT 1) AS last,
+           (SELECT MAX(CAST(substr(name,1,4) AS INTEGER)) FROM "${migrationsTable}"
+              WHERE name GLOB '[0-9][0-9][0-9][0-9]_*') AS maxIdx
+         FROM "${migrationsTable}"`,
+      )
       .first()
     migrationsReady = true
     appliedCount = Number(row?.n ?? 0)
     lastName = row?.last ?? null
-    if (lastName) {
-      const n = parseInt(String(lastName).split('_')[0], 10)
-      if (Number.isFinite(n)) nextIndex = n + 1
-    }
+    if (row?.maxIdx != null && Number.isFinite(Number(row.maxIdx))) nextIndex = Number(row.maxIdx) + 1
   } catch { /* table missing */ }
 
   // Config sync: does the imported config (worker's config.js) match what's applied to D1?
@@ -140,7 +216,6 @@ app.get('/_teeny/migrate/status', async (c) => {
 // Preview only. Baseline is whatever's applied to D1 (not the imported config),
 // so first-time deploys correctly show full-create migrations.
 app.post('/_teeny/migrate/generate', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
   if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, startIndex? }' }, 400)
@@ -148,7 +223,7 @@ app.post('/_teeny/migrate/generate', async (c) => {
 
   try {
     const prev = await getAppliedSettings(c)
-    const { migrations, extraLogs, changes } = generateMigrations(next, prev, startIndex)
+    const { migrations, extraLogs, changes } = generateMigrations(stripManagedFields(next), prev, startIndex)
     return c.json({ migrations, extraLogs, changes })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
@@ -158,7 +233,6 @@ app.post('/_teeny/migrate/generate', async (c) => {
 // Setup — creates the metadata tables whose names come from InternalKV /
 // MigrationHelperRaw defaults (not hardcoded here). Idempotent.
 app.post('/_teeny/migrate/setup', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   const { kv, helper } = getAdminDb(c)
   try {
     await kv.setup(0)
@@ -169,9 +243,7 @@ app.post('/_teeny/migrate/setup', async (c) => {
   }
 })
 
-// Apply the config-diff migration set. Recomputes from the provided next config.
 app.post('/_teeny/migrate/apply-diff', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
   if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, startIndex? }' }, 400)
@@ -183,19 +255,10 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
   const { helper } = getAdminDb(c)
   try {
     const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
-    const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(next, prev, startIndex)
+    const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
 
-    // Guard against state drift between preview and apply: if the DB changed
-    // (e.g. another client applied migrations), the recomputed set won't match
-    // what the user saw. Reject — don't silently apply something unexpected.
-    // Explicit field-by-field compare avoids JSON.stringify key-order footguns.
-    const migrationsEqual = (a, b) => {
-      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-      for (let i = 0; i < a.length; i++) {
-        if (a[i]?.name !== b[i]?.name || a[i]?.sql !== b[i]?.sql) return false
-      }
-      return true
-    }
+    // Drift guard: if DB state shifted between preview and apply, the recomputed
+    // set won't match what the user saw. Reject — never apply something unexpected.
     if (!migrationsEqual(approved, migrations)) {
       return c.json({
         error: 'Database state changed since preview was generated. Click Generate preview again to see current state.',
@@ -213,11 +276,11 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
   }
 })
 
-// Build the SQL that wipes every user-owned table. Leaves alone:
-//   - SQLite system tables (sqlite_*) — can't be dropped anyway
-//   - D1 internals (e.g. _cf_KV) — D1's authorizer rejects DROP with SQLITE_AUTH
-// Teenybase's own underscore-prefixed metadata tables (kv + migrations) are
-// whitelisted through the helper/kv instances — the single source of truth.
+// Wipes user-owned tables. Excludes:
+//   - sqlite_* system tables
+//   - other _-prefixed tables (D1 internals like _cf_KV would fail with SQLITE_AUTH if dropped)
+// Teenybase's own metadata tables (kv + migrations) are whitelisted via the
+// helper/kv instances — single source of truth, so renames upstream propagate.
 async function buildClearSql(c) {
   const { kv, helper } = getAdminDb(c)
   const teenybaseInternal = new Set([kv.tableName, helper.tableName])
@@ -235,15 +298,11 @@ async function buildClearSql(c) {
 }
 
 app.get('/_teeny/migrate/clear-preview', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   const { names, sql, skipped } = await buildClearSql(c)
   return c.json({ names, sql, skipped })
 })
 
-// Wipes all user-created tables (and thus indexes, triggers, data). Leaves
-// SQLite system tables alone. Intended for "try the whole flow again" testing.
 app.post('/_teeny/migrate/clear', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   const { stmts } = await buildClearSql(c)
   if (!stmts.length) return c.json({ ok: true, dropped: 0, message: 'Nothing to drop.' })
   // Run one at a time. D1's authorizer rejects DDL (DROP) inside batched
@@ -263,22 +322,31 @@ app.post('/_teeny/migrate/clear', async (c) => {
   return c.json({ ok: true, dropped: dropped.length })
 })
 
-// Apply arbitrary named SQL as a single migration.
 app.post('/_teeny/migrate/apply-custom', async (c) => {
-  const fail = requireBasicAuth(c); if (fail) return fail
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const name = typeof body?.name === 'string' ? body.name.trim() : ''
   const sql = typeof body?.sql === 'string' ? body.sql.trim() : ''
   if (!name) return c.json({ error: 'Migration name is required' }, 400)
   if (!/\.sql$/i.test(name)) return c.json({ error: 'Migration name must end in .sql' }, 400)
+  // Reject the `NNNN_…` shape — reserved for auto-generated migrations, so a
+  // custom entry can't collide with a future Generate-preview index.
+  if (/^\d{4}_/.test(name)) {
+    return c.json({ error: 'Custom names cannot start with a 4-digit prefix (reserved for auto-generated migrations).' }, 400)
+  }
   if (!sql) return c.json({ error: 'SQL body is empty' }, 400)
 
   const { helper } = getAdminDb(c)
   try {
-    // Preserve whatever settings are currently stored — custom SQL shouldn't rewind them.
+    // Require a real applied baseline: writing the imported config as $settings
+    // on a fresh DB would fool the drift-detector into saying "in sync" while
+    // no tables exist. Force the user through a normal diff-apply first.
     const stored = await helper.dbSettings().catch(() => null)
-    const current = stored ?? config
-    const applied = await helper.apply([{ name, sql }], current)
+    if (!stored) {
+      return c.json({
+        error: 'No config has been applied yet. Run a config-diff migration (Generate preview → Apply) before using custom SQL.',
+      }, 409)
+    }
+    const applied = await helper.apply([{ name, sql }], stored)
     return c.json({ applied })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
