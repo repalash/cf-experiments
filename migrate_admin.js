@@ -1,6 +1,6 @@
 // Migration admin sub-app. Mount into your worker with:
 //
-//   import { createMigrateAdmin } from './migrate-admin.js'
+//   import { createMigrateAdmin } from './migrate_admin.js'
 //   app.route('/_teeny/migrate', createMigrateAdmin({ config, password: 'hunter2' }))
 //
 // Routes (all HTTP Basic auth + CSRF + D1-binding gated):

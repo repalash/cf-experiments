@@ -1,8 +1,8 @@
 // Your worker entry. Customize the sample `/` route, the config.js import,
-// and the admin password. Most users never need to touch migrate-admin.js.
+// and the admin password. Most users never need to touch migrate_admin.js.
 //
 // Routes mounted below:
-//   /_teeny/migrate/*        → migration admin (see migrate-admin.js)
+//   /_teeny/migrate/*        → migration admin (see migrate_admin.js)
 //   /api/v1/*                → teenybase REST API (auto)
 //     /api/v1/table/{t}/...  → CRUD + auth
 //     /api/v1/health         → health check
@@ -17,7 +17,7 @@ import {
   PocketUIExtension,
 } from './teenybase_lib_0.0.15.js'
 import { config } from './config.js'
-import { createMigrateAdmin } from './migrate-admin.js'
+import { createMigrateAdmin } from './migrate_admin.js'
 
 // HTTP Basic auth for the admin UI. Change before deploying. ASCII only.
 const MIGRATE_UI_USER = 'admin'

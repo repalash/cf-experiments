@@ -23,7 +23,7 @@ cd teenybase/packages/cf-ui-sample
 |--------------------------------|-----------|---------------------------------------------------------------|
 | `worker.js`                    | yes       | Entry point. Mount routes, write your own handlers here.      |
 | `config.js`                    | yes       | Your database settings. Edit freely.                          |
-| `migrate-admin.js`             | yes       | `/_teeny/migrate/*` sub-app + helpers. Usually no need to open this. |
+| `migrate_admin.js`             | yes       | `/_teeny/migrate/*` sub-app + helpers. Usually no need to open this. |
 | `migrate_ui.html.js`           | yes       | Migration admin UI (HTML inside an ES module template literal).|
 | `teenybase_lib_<ver>.js`       | yes       | Bundled teenybase runtime. Version is in the filename.        |
 | `teenybase_lib_<ver>.js.map`   | no        | Sourcemap for debugging. ~2 MB — would exceed free-tier size. |
@@ -119,7 +119,7 @@ gives you the teenybase `$Database` instance; use its `.table(name).select({...}
 / `.insert({...})` / etc. methods, or hit the auto-mounted REST routes under
 `/api/v1/`. The sample `/` handler is a working template.
 
-**New admin endpoints** go in `migrate-admin.js`. Routes register on the sub-app
+**New admin endpoints** go in `migrate_admin.js`. Routes register on the sub-app
 with relative paths (`app.get('/status', …)`, `app.post('/apply-diff', …)`),
 so you don't repeat the `/_teeny/migrate` prefix. The `adminGate` middleware
 on the sub-app handles CSRF + D1 binding + Basic auth — no boilerplate
