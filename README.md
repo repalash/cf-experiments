@@ -23,8 +23,7 @@ cd teenybase/packages/cf-ui-sample
 |--------------------------------|-----------|---------------------------------------------------------------|
 | `worker.js`                    | yes       | Entry point. Mount routes, write your own handlers here.      |
 | `config.js`                    | yes       | Your database settings. Edit freely.                          |
-| `migrate-admin.js`             | yes       | `/_teeny/migrate/*` sub-app. Usually no need to open this.    |
-| `worker-utils.js`              | yes       | Pure helpers (`q`, `stripManagedFields`, `migrationsEqual`, `createAdminGate`, `buildClearSql`). |
+| `migrate-admin.js`             | yes       | `/_teeny/migrate/*` sub-app + helpers. Usually no need to open this. |
 | `migrate_ui.html.js`           | yes       | Migration admin UI (HTML inside an ES module template literal).|
 | `teenybase_lib_<ver>.js`       | yes       | Bundled teenybase runtime. Version is in the filename.        |
 | `teenybase_lib_<ver>.js.map`   | no        | Sourcemap for debugging. ~2 MB — would exceed free-tier size. |
