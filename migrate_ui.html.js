@@ -1,7 +1,19 @@
-// Using String.raw so escape sequences like \n inside inline <script> code are NOT
-// processed by the template literal (they'd break single-quoted JS strings in the browser).
-// Caveat for editors: the template body must not contain unescaped backticks or "${" sequences.
-export const MIGRATE_UI_HTML = String.raw`<!doctype html>
+// Renders the admin UI HTML page. `data` is the bootstrap JSON the client picks
+// up from `window.CONFIG_DATA` — contains the applied + imported configs and
+// teenybase table names. Sanitized before interpolation so a user-config string
+// can't break out of the inline `<script>` tag:
+//   * `<` → \u003c prevents `</script>` closure.
+//   * U+2028 / U+2029 → escaped — valid JSON, but JS treats them as line terminators
+//     inside string literals (would break the inline script parse).
+// String.raw preserves backslash escapes (e.g. `\n` in the HTML's embedded JS stays
+// as 2 chars, not a newline). Template body must not contain unescaped backticks
+// or `${` sequences — every interpolation site must be intentional.
+export function renderMigrateUI(data) {
+  const injected = JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+  return String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -400,7 +412,7 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
 </div>
 
 <script>
-  const CONFIG_DATA = __CONFIG_DATA__;
+  const CONFIG_DATA = ${injected};
   // Editor pre-fill: applied state (what D1 actually has) if present, else imported.
   const PREV_CONFIG = CONFIG_DATA.applied ?? CONFIG_DATA.imported;
   const IMPORTED_CONFIG = CONFIG_DATA.imported;
@@ -931,4 +943,5 @@ export const MIGRATE_UI_HTML = String.raw`<!doctype html>
 </script>
 </body>
 </html>
-`;
+`
+}

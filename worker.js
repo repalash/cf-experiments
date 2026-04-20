@@ -32,7 +32,8 @@ import {
   PocketUIExtension,
 } from './teenybase_lib_0.0.15.js'
 import { config } from './config.js'
-import { MIGRATE_UI_HTML } from './migrate_ui.html.js'
+import { renderMigrateUI } from './migrate_ui.html.js'
+import { q, stripManagedFields, migrationsEqual } from './worker-utils.js'
 
 // HTTP Basic auth credentials.
 // NOTE: ASCII only — btoa() throws on non-Latin-1 chars. If you need non-ASCII,
@@ -115,25 +116,6 @@ async function getAppliedSettings(c) {
   return (await helper.dbSettings().catch(() => null)) ?? undefined
 }
 
-// Remove the fields teenybase auto-manages during apply — `version` (bumped
-// by generateMigrations) and `'//'` (comment it injects). validateSettingsChange
-// rejects manually-set `version`, so we must strip before passing user input
-// (editor content) into generateMigrations. Also used when pre-filling the
-// editor so users never see these fields in the first place.
-function stripManagedFields(cfg) {
-  if (!cfg || typeof cfg !== 'object') return cfg
-  const { version, '//': _meta, ...clean } = cfg
-  return clean
-}
-
-// Safely wrap a SQLite identifier in double quotes, escaping any embedded quote.
-// Teenybase's zod already restricts config-declared names to [A-Za-z_][A-Za-z0-9_]*,
-// but sqlite_master may surface externally-created tables with exotic names, and
-// kv.tableName / helper.tableName are constructor args (could be customized).
-function q(identifier) {
-  return '"' + String(identifier).replace(/"/g, '""') + '"'
-}
-
 // Drift token: count of apply() calls, derived from `$settings_<ts>` KV rows.
 // See /status endpoint for why not `$settings.version`. Returns 0 when the
 // KV table doesn't exist yet (fresh DB).
@@ -147,17 +129,6 @@ async function getApplyCount(c) {
   } catch {
     return 0
   }
-}
-
-// Field-by-field compare of two migration arrays. Only `name` + `sql` matter
-// semantically — metadata fields could differ harmlessly. Explicit loop avoids
-// JSON.stringify key-order footguns.
-function migrationsEqual(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i]?.name !== b[i]?.name || a[i]?.sql !== b[i]?.sql) return false
-  }
-  return true
 }
 
 // Returns the currently-applied config, stripped of the fields teenybase
@@ -181,17 +152,8 @@ app.get('/_teeny/migrate', async (c) => {
     imported: stripManagedFields(config),
     tables: { kv: kv.tableName, migrations: helper.tableName },
   }
-  // Function replacer: `$` sequences in user config (e.g. "$&", "$1") would otherwise
-  // be interpreted by String.prototype.replace semantics. `<` → \u003c prevents a
-  // user-config string like "</script>" from breaking out of the inline <script>
-  // block. U+2028/U+2029 → escape prevents them (valid JSON, invalid JS line term)
-  // from breaking the inline <script> parse.
-  const injected = JSON.stringify(data)
-    .replace(/</g, '\\u003c')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')
-  const html = MIGRATE_UI_HTML.replace('__CONFIG_DATA__', () => injected)
-  return c.html(html, 200, {
+  // Bootstrap JSON escape + template interpolation both live inside renderMigrateUI.
+  return c.html(renderMigrateUI(data), 200, {
     // Clickjacking + defense-in-depth CSP. Inline <script> / <style> are needed
     // because the entire UI ships as one HTML blob; tighten if that ever changes.
     'X-Frame-Options': 'DENY',
