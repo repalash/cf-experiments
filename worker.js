@@ -116,20 +116,6 @@ async function getAppliedSettings(c) {
   return (await helper.dbSettings().catch(() => null)) ?? undefined
 }
 
-// Drift token: count of apply() calls, derived from `$settings_<ts>` KV rows.
-// See /status endpoint for why not `$settings.version`. Returns 0 when the
-// KV table doesn't exist yet (fresh DB).
-async function getApplyCount(c) {
-  const { kv } = getAdminDb(c)
-  try {
-    const row = await c.env.TEENY_PRIMARY_DB
-      .prepare(`SELECT COUNT(*) AS n FROM ${q(kv.tableName)} WHERE key GLOB '$settings_[0-9]*'`)
-      .first()
-    return Number(row?.n ?? 0)
-  } catch {
-    return 0
-  }
-}
 
 // Returns the currently-applied config, stripped of the fields teenybase
 // auto-manages (`version`, `'//'` comment) so it's drop-in ready to replace
@@ -211,8 +197,9 @@ app.get('/_teeny/migrate/status', async (c) => {
   // Config sync: does the imported config (worker's config.js) match what's applied to D1?
   // "not-applied" = DB has never been bootstrapped from any config.
   let configSync = 'not-applied'
+  let applied = null
   if (kvReady && migrationsReady) {
-    const applied = await getAppliedSettings(c)
+    applied = (await getAppliedSettings(c)) ?? null
     if (applied) {
       try {
         const { migrations } = generateMigrations(config, applied, 0)
@@ -221,35 +208,22 @@ app.get('/_teeny/migrate/status', async (c) => {
     }
   }
 
-  // applyCount is our drift token: MigrationHelperRaw.apply() inserts a fresh
-  // `$settings_<Date.now()>` KV row on every call, so counting those rows
-  // gives a monotonic "number of applies" that advances for every path
-  // (auto-migrate, custom SQL, mark-applied). Can't use `$settings.version`
-  // because core's validateSettingsChange.ts:27 pins it at 0 (see
-  // packages/teenybase/plans/validate-settings-version-bug.md).
-  let applyCount = 0
-  if (kvReady) {
-    try {
-      const row = await c.env.TEENY_PRIMARY_DB
-        .prepare(`SELECT COUNT(*) AS n FROM "${kvTable}" WHERE key GLOB '$settings_[0-9]*'`)
-        .first()
-      applyCount = Number(row?.n ?? 0)
-    } catch { /* table missing */ }
-  }
-
   return c.json({
     setup: { kv: kvReady, migrations: migrationsReady },
     appliedCount,
     lastName,
     nextIndex,
     configSync,
-    applyCount,
+    // Drift baseline: client echoes this back on /apply-diff. Server compares
+    // JSON.stringify(current applied) to this at apply time — mismatch means
+    // someone else applied in between.
+    applied,
   })
 })
 
 // Preview only. Baseline is whatever's applied to D1 (not the imported config),
 // so first-time deploys correctly show full-create migrations. Returns the
-// applyCount the client echoes back on /apply-diff for drift detection.
+// applied-config snapshot the client echoes back on /apply-diff for drift detection.
 app.post('/_teeny/migrate/generate', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
@@ -259,12 +233,7 @@ app.post('/_teeny/migrate/generate', async (c) => {
   try {
     const prev = await getAppliedSettings(c)
     const { migrations, extraLogs, changes } = generateMigrations(stripManagedFields(next), prev, startIndex)
-    return c.json({
-      migrations, extraLogs, changes,
-      // Snapshot of the apply counter the client echoes back on apply-diff.
-      // If it changed between preview and apply, someone else applied → DRIFT.
-      applyCount: await getApplyCount(c),
-    })
+    return c.json({ migrations, extraLogs, changes, applied: prev ?? null })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
   }
@@ -287,38 +256,41 @@ app.post('/_teeny/migrate/setup', async (c) => {
 //   1. Auto migrations    — isCustom:false, approvedMigrations = what /generate returned.
 //                           Server recomputes + compares against approvedMigrations (drift check).
 //   2. Custom SQL override — isCustom:true, approvedMigrations = [{name, sql}] the user edited.
-//                           Server trusts user's migrations; only applyCount drift check applies.
+//                           Server trusts user's migrations; baseline-applied check still applies.
 //   3. Mark config.js as applied — isCustom:true, approvedMigrations = [].
 //                           No SQL runs; $settings advances to match the edited config.
 //                           Use when D1 already matches config.js (post manual SQL, backup restore, etc).
 //
-// In ALL patterns: `applyCount` (from /generate or /status) is compared to a
-// fresh read. If the count advanced, someone else applied between preview and
-// apply → DRIFT.
+// In ALL patterns: `baselineApplied` (the applied-config snapshot the client saw at
+// preview time, returned by /generate or /status) is compared to a fresh read of
+// $settings. If the stored config has changed, someone else applied in between — DRIFT.
 app.post('/_teeny/migrate/apply-diff', async (c) => {
   let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
   const next = body?.config
-  if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, approvedMigrations, startIndex?, isCustom?, applyCount? }' }, 400)
+  if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, approvedMigrations, startIndex?, isCustom?, baselineApplied? }' }, 400)
   const startIndex = Number.isFinite(body?.startIndex) ? Math.max(0, body.startIndex | 0) : 0
   const approved = Array.isArray(body?.approvedMigrations) ? body.approvedMigrations : null
   if (!approved) return c.json({ error: 'approvedMigrations array is required (send the migrations the user confirmed; empty array marks config as applied without running any SQL)' }, 400)
   const isCustom = body?.isCustom === true
-  const clientApplyCount = (typeof body?.applyCount === 'number') ? body.applyCount : null
+  // Client sends the applied-config snapshot it saw (object, or null on a fresh DB).
+  // `undefined` on the wire means the client forgot to include it — treat as null.
+  const baselineApplied = (body?.baselineApplied === undefined) ? null : body.baselineApplied
 
   const { helper } = getAdminDb(c)
   try {
-    // Drift: applyCount (count of `$settings_<ts>` KV rows) advances by 1 on every
-    // apply() call — including mark-applied. If it's shifted since the client got
-    // its baseline, someone else applied in between. Applies to all three call patterns.
-    const serverApplyCount = await getApplyCount(c)
-    if (clientApplyCount !== null && serverApplyCount !== clientApplyCount) {
+    // Drift: compare the applied-config snapshot the client saw at preview time
+    // to a fresh read. Apply-diff and mark-applied both rewrite $settings, so any
+    // intervening apply changes the stringified content. Apply-custom doesn't
+    // modify $settings (it passes `stored` back to apply()) and correctly does
+    // not trigger this check.
+    const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
+    if (JSON.stringify(prev ?? null) !== JSON.stringify(baselineApplied)) {
       return c.json({
         error: 'Database state changed since preview was generated (another apply ran). Click Generate preview again.',
         code: 'DRIFT',
       }, 409)
     }
 
-    const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
     const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
     // resolvedNext is null when the stripped edited config equals prev — no change
     // to record. Tell the client so the UI can suppress the "update config.js" prompt.

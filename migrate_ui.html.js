@@ -482,16 +482,16 @@ export function renderMigrateUI(data) {
   $('showAppliedBtn').addEventListener('click', () => openPasteConfigModal());
 
   $('markAppliedBtn').addEventListener('click', async () => {
-    // Fetch a fresh applyCount right before submitting so the server's drift
-    // check has a tight window. If a concurrent apply lands between our status
-    // fetch and the server's read, server rejects with 409.
-    let baseline = null;
+    // Fetch a fresh applied-config snapshot right before submitting so the
+    // server's drift check has a tight window. If a concurrent apply lands
+    // between our status fetch and the server's read, server rejects with 409.
+    let baselineApplied = undefined;
     try {
       const r = await fetch('./migrate/status', { credentials: 'same-origin' });
-      if (r.ok) baseline = (await r.json()).applyCount ?? null;
+      if (r.ok) baselineApplied = (await r.json()).applied ?? null;
     } catch {}
-    if (baseline === null) {
-      alert('Could not read current apply state — aborting so we don\'t submit without drift protection. Refresh and try again.');
+    if (baselineApplied === undefined) {
+      alert('Could not read current applied state — aborting so we don\'t submit without drift protection. Refresh and try again.');
       return;
     }
 
@@ -517,7 +517,7 @@ export function renderMigrateUI(data) {
               startIndex: 0,
               approvedMigrations: [],
               isCustom: true,
-              applyCount: baseline,
+              baselineApplied,
             }),
           });
           const data = await res.json();
@@ -845,7 +845,7 @@ export function renderMigrateUI(data) {
                 ...lastDiffPayload,
                 approvedMigrations,
                 isCustom,
-                applyCount: data.applyCount ?? null,
+                baselineApplied: data.applied ?? null,
               }),
             });
             const result = await res.json();
