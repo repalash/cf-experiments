@@ -865,15 +865,17 @@ export function renderMigrateUI(data) {
             }
             const appliedNames = (result.applied || []).join(', ');
             const alreadySynced = result.alreadyInSync === true;
+            // Server flag: does the newly-applied config already equal the worker's
+            // imported config.js (ignoring managed fields)? If so, there's nothing
+            // to paste back — skip the copy-config modal and the "copy config" tail.
+            const needsCopy = result.applied?.length && result.configMatchesImported !== true;
             const summary = result.applied?.length
               ? 'Applied ' + result.applied.length + ' migration(s): ' + esc(appliedNames) + '.'
               : (alreadySynced ? 'Already in sync — nothing to apply.' : 'Marked config as applied (no SQL ran).');
-            const tail = alreadySynced ? '' : ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.';
+            const tail = needsCopy ? ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.' : '';
             diffOutput.innerHTML = '<div class="ok">' + summary + tail + '</div>';
             await refreshStatus();
-            // Only show the copy-config modal when a real migration ran. Skip
-            // it for mark-applied / already-in-sync — nothing new to paste.
-            if (!alreadySynced && result.applied?.length) {
+            if (needsCopy) {
               await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
             }
           } catch (e) {

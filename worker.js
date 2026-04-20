@@ -40,7 +40,7 @@ import { q, stripManagedFields, migrationsEqual } from './worker-utils.js'
 // NOTE: ASCII only — btoa() throws on non-Latin-1 chars. If you need non-ASCII,
 // pre-encode the whole `Basic <base64>` string or switch to a different auth scheme.
 const MIGRATE_UI_USER = 'admin'
-const MIGRATE_UI_PASSWORD = 'change-me'
+const MIGRATE_UI_PASSWORD = 'password'
 const DEFAULT_PASSWORD = 'change-me'  // sentinel so we can detect "never edited"
 
 // Shared gate for every admin route. Checks, in order:
@@ -312,7 +312,13 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
     }
 
     const applied = await helper.apply(approved, resolvedNext)
-    return c.json({ applied, migrations: approved, changes, extraLogs })
+    // If the applied config matches the worker's imported config.js byte-for-byte
+    // (ignoring teenybase-managed fields), there's nothing for the user to copy —
+    // client uses this to skip the "paste into worker.js" modal. Common on first
+    // deploy, where the user applied exactly what's already in config.js.
+    const configMatchesImported =
+      jsonStringify(stripManagedFields(resolvedNext)) === jsonStringify(stripManagedFields(config))
+    return c.json({ applied, migrations: approved, changes, extraLogs, configMatchesImported })
   } catch (e) {
     return c.json({ error: String(e?.message ?? e) }, 400)
   }
