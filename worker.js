@@ -12,6 +12,7 @@
 //     GET  /_teeny/migrate                  HTML admin page
 //     GET  /_teeny/migrate/status           metadata table presence + drift state
 //     GET  /_teeny/migrate/applied-config   stripped snapshot of what's in KV
+//     GET  /_teeny/migrate/history          rows from _db_migrations, chronological
 //     GET  /_teeny/migrate/clear-preview    SQL that /clear would execute
 //     POST /_teeny/migrate/generate         diff preview (no writes)
 //     POST /_teeny/migrate/setup            create _ddb_internal_kv + _db_migrations
@@ -256,6 +257,17 @@ function internalTables(c) {
   const { kv, helper } = getAdminDb(c)
   return [kv.tableName, helper.tableName]
 }
+
+// List all rows from _db_migrations in chronological order.
+app.get('/_teeny/migrate/history', async (c) => {
+  const { helper } = getAdminDb(c)
+  try {
+    const migrations = await helper.list()
+    return c.json({ migrations })
+  } catch (e) {
+    return c.json({ error: String(e?.message ?? e), migrations: [] }, 500)
+  }
+})
 
 app.get('/_teeny/migrate/clear-preview', async (c) => {
   return c.json(await buildClearSql(c.env.TEENY_PRIMARY_DB, internalTables(c)))

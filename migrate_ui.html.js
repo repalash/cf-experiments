@@ -387,6 +387,17 @@ export function renderMigrateUI(data) {
     </div>
   </div>
 
+  <!-- Migration history -->
+  <div class="panel" id="historyPanel">
+    <h2>Migration history</h2>
+    <p class="hint">All migrations recorded in <code>_db_migrations</code>, in order applied.</p>
+    <div class="actions">
+      <button id="historyBtn" class="ghost">Load</button>
+      <span class="status-msg" id="historyStatus"></span>
+    </div>
+    <div id="historyOutput"></div>
+  </div>
+
   <!-- Danger zone -->
   <div class="panel" id="dangerPanel">
     <h2>Danger zone</h2>
@@ -537,6 +548,45 @@ export function renderMigrateUI(data) {
     });
   });
 
+  // ---------- Migration history ----------
+  $('historyBtn').addEventListener('click', async () => {
+    const btn = $('historyBtn');
+    btn.disabled = true;
+    $('historyStatus').textContent = 'Loading…';
+    try {
+      const res = await fetch('./migrate/history', { credentials: 'same-origin' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+      const migrations = data.migrations || [];
+      $('historyStatus').textContent = migrations.length
+        ? migrations.length + ' migration' + (migrations.length === 1 ? '' : 's')
+        : 'No applied migrations.';
+      if (!migrations.length) {
+        $('historyOutput').innerHTML = '';
+      } else {
+        $('historyOutput').innerHTML = migrations.map(m =>
+          '<details>' +
+            '<summary>' +
+              '<span class="caret">' + ICON_CARET + '</span>' +
+              '<span class="name">' + esc(m.name) + '</span>' +
+              '<span class="icon-btns">' +
+                '<button class="icon-btn" title="Copy SQL" onclick="event.stopPropagation(); event.preventDefault(); copySql(this)">' + ICON_COPY + '</button>' +
+                '<button class="icon-btn" title="Download .sql" onclick="event.stopPropagation(); event.preventDefault(); downloadSql(this, &quot;' + esc(m.name) + '&quot;)">' + ICON_DOWNLOAD + '</button>' +
+              '</span>' +
+            '</summary>' +
+            '<pre>' + esc(m.sql) + '</pre>' +
+          '</details>'
+        ).join('');
+      }
+      btn.textContent = 'Refresh';
+    } catch (e) {
+      $('historyStatus').textContent = '';
+      alert('History load failed: ' + e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // ---------- Clear DB ----------
   $('clearBtn').addEventListener('click', async () => {
     $('clearStatus').textContent = 'Loading…';
@@ -675,6 +725,7 @@ export function renderMigrateUI(data) {
       $('syncBtn').disabled = needsSetup;
       $('showAppliedBtn').disabled = needsSetup;
       $('markAppliedBtn').disabled = needsSetup;
+      $('historyBtn').disabled = needsSetup;
       $('diffStatus').textContent = needsSetup ? 'Generate / Apply disabled until setup is complete.' : '';
     } catch (e) {
       $('statusNote').innerHTML = '<div class="err">Status fetch failed: ' + esc(e.message) + '</div>';
