@@ -27712,6 +27712,7 @@ function generateMigrations(nextConfig, lastConfig, index = 0) {
 }
 export {
   $Database,
+  $DatabaseRawImpl,
   $Table,
   D1Adapter,
   D1Error,
