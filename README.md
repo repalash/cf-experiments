@@ -120,6 +120,23 @@ Two places touch:
 
 2. **`migrate_ui.html.js`** — if the UI needs to call it, add a `fetch('./migrate/…')` call inside the `<script>` block. Existing patterns: `refreshStatus` (GET returning JSON), the `applyDiffBtn` handler (POST with confirm modal).
 
+## Local dev (Node required)
+
+If you want to iterate on the POC locally before deploying to CF, the folder
+includes a minimal `package.json` + `wrangler.toml`:
+
+```bash
+cd packages/cf-ui-sample
+npm install              # pulls wrangler (only)
+npm run dev              # → http://localhost:8787, local SQLite-backed D1
+# npm run dev:remote     # if you need the real CF edge / real D1
+```
+
+The admin UI is at `http://localhost:8787/_teeny/migrate`.
+Note: `wrangler dev` spawns from the same `worker.js` the dashboard uploads,
+and reads the local SQLite at `.wrangler/state/` — totally isolated from prod.
+End users who deploy via the dashboard don't need any of this.
+
 ## For maintainers (Node required)
 
 - **`teenybase_lib_<ver>.js`** is produced by esbuild from `packages/teenybase/`:

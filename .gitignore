@@ -1,2 +1,5 @@
 teenybase_lib_*.js.map
 .DS_Store
+node_modules/
+.wrangler/
+
