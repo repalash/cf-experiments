@@ -27719,6 +27719,7 @@ export {
   D1RunEvent,
   D1RunFailEvent,
   HTTPError,
+  Hono2 as Hono,
   InternalKV,
   MigrationHelperRaw,
   OpenApiExtension,

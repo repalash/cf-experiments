@@ -21,10 +21,12 @@ cd teenybase/packages/cf-ui-sample
 
 | File                           | Upload?   | Role                                                          |
 |--------------------------------|-----------|---------------------------------------------------------------|
-| `worker.js`                    | yes       | Entry point.                                                  |
+| `worker.js`                    | yes       | Entry point. Mount routes, write your own handlers here.      |
 | `config.js`                    | yes       | Your database settings. Edit freely.                          |
-| `teenybase_lib_<ver>.js`       | yes       | Bundled teenybase runtime. Version is in the filename.        |
+| `migrate-admin.js`             | yes       | `/_teeny/migrate/*` sub-app. Usually no need to open this.    |
+| `worker-utils.js`              | yes       | Pure helpers (`q`, `stripManagedFields`, `migrationsEqual`, `createAdminGate`, `buildClearSql`). |
 | `migrate_ui.html.js`           | yes       | Migration admin UI (HTML inside an ES module template literal).|
+| `teenybase_lib_<ver>.js`       | yes       | Bundled teenybase runtime. Version is in the filename.        |
 | `teenybase_lib_<ver>.js.map`   | no        | Sourcemap for debugging. ~2 MB — would exceed free-tier size. |
 | `migrations/*.sql`             | optional  | Reference / version control only. The UI applies migrations directly to D1; you don't need to paste these into the D1 Console manually. Delete the folder if you don't want it. |
 
@@ -111,13 +113,20 @@ Custom SQL requires at least one successful config-diff apply first (so there's 
 - **Config must stay in sync with D1.** The UI shows a red "Config: mismatch" chip when they drift; resolve via the mismatch panel before continuing.
 - **POC-grade.** No multi-env story, no rollback, no automated tests.
 
-## How to add an admin endpoint
+## Adding your own routes
 
-Two places touch:
+**User-facing routes** go in `worker.js` below the admin mount. `c.get('$db')`
+gives you the teenybase `$Database` instance; use its `.table(name).select({...})`
+/ `.insert({...})` / etc. methods, or hit the auto-mounted REST routes under
+`/api/v1/`. The sample `/` handler is a working template.
 
-1. **`worker.js`** — add the route near the others (they're all `app.get/post('/_teeny/migrate/…')`). The `adminGate` middleware (registered once at the top) handles password check + D1 binding + Basic auth — no boilerplate per handler. See the existing `/_teeny/migrate/status` as the simplest template. Update the endpoint-list comment at the top of the file.
-
-2. **`migrate_ui.html.js`** — if the UI needs to call it, add a `fetch('./migrate/…')` call inside the `<script>` block. Existing patterns: `refreshStatus` (GET returning JSON), the `applyDiffBtn` handler (POST with confirm modal).
+**New admin endpoints** go in `migrate-admin.js`. Routes register on the sub-app
+with relative paths (`app.get('/status', …)`, `app.post('/apply-diff', …)`),
+so you don't repeat the `/_teeny/migrate` prefix. The `adminGate` middleware
+on the sub-app handles CSRF + D1 binding + Basic auth — no boilerplate
+per handler. If the UI needs to call the new endpoint, add a `fetch('./migrate/…')`
+in `migrate_ui.html.js` — existing patterns: `refreshStatus` (GET returning JSON),
+the `applyDiffBtn` handler (POST with confirm modal).
 
 ## Local dev (Node required)
 
