@@ -291,8 +291,10 @@ async function buildClearSql(c) {
   const names = allTables.filter(n => !n.startsWith('_') || teenybaseInternal.has(n))
   const skipped = allTables.filter(n => n.startsWith('_') && !teenybaseInternal.has(n))
   const stmts = names.map(n => `DROP TABLE IF EXISTS "${n}"`)
+  // Preview SQL includes the pragma wrapping the /clear endpoint actually runs,
+  // so what the user confirms in the modal is what executes.
   const sql = stmts.length
-    ? stmts.join(';\n') + ';'
+    ? 'PRAGMA foreign_keys = OFF;\n' + stmts.join(';\n') + ';\nPRAGMA foreign_keys = ON;'
     : '-- No tables to drop.'
   return { names, stmts, sql, skipped }
 }
@@ -305,19 +307,26 @@ app.get('/_teeny/migrate/clear-preview', async (c) => {
 app.post('/_teeny/migrate/clear', async (c) => {
   const { stmts } = await buildClearSql(c)
   if (!stmts.length) return c.json({ ok: true, dropped: 0, message: 'Nothing to drop.' })
-  // Run one at a time. D1's authorizer rejects DDL (DROP) inside batched
-  // transactions with SQLITE_AUTH, but individual .run() calls are fine.
+  const db = c.env.TEENY_PRIMARY_DB
+  // Tables are dropped in sqlite_master order — not topological — so user-table
+  // FKs among each other would otherwise fail the drop. Disable FK enforcement
+  // around the batch (matching teenybase core's table-rebuild pattern at
+  // src/sql/schema/tableQueries.ts:185-193). Run one-at-a-time because D1's
+  // authorizer rejects DDL inside batched transactions with SQLITE_AUTH.
   const dropped = []
-  for (const s of stmts) {
-    try {
-      await c.env.TEENY_PRIMARY_DB.prepare(s).run()
-      dropped.push(s)
-    } catch (e) {
-      return c.json({
-        error: `Failed at: ${s}\n${String(e?.message ?? e)}`,
-        dropped,
-      }, 500)
+  try {
+    await db.prepare('PRAGMA foreign_keys = OFF').run()
+    for (const s of stmts) {
+      try {
+        await db.prepare(s).run()
+        dropped.push(s)
+      } catch (e) {
+        return c.json({ error: `Failed at: ${s}\n${String(e?.message ?? e)}`, dropped }, 500)
+      }
     }
+  } finally {
+    // Always restore, even on error, so the DB isn't left with FKs disabled.
+    await db.prepare('PRAGMA foreign_keys = ON').run().catch(() => {})
   }
   return c.json({ ok: true, dropped: dropped.length })
 })
