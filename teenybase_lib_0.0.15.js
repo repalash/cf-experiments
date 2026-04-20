@@ -27183,6 +27183,12 @@ var PocketUIExtension = class {
   };
 };
 
+// src/utils/string.ts
+var jsonStringify = (key) => JSON.stringify(
+  key,
+  (_, v) => v && v.constructor === Object ? Object.entries(v).sort() : v
+);
+
 // src/sql/schema/dropTable.ts
 function dropTable(data, others) {
   let field = void 0;
@@ -27350,12 +27356,6 @@ function createTable(data, others, _rnd) {
   const query = createTableQuery(data, _rnd);
   return { sql: query.sql + query.sql2, sqlRevert: query.sqlRevert, logs: [`\u2714 Table Created - ${data.name}`] };
 }
-
-// src/utils/string.ts
-var jsonStringify = (key) => JSON.stringify(
-  key,
-  (_, v) => v && v.constructor === Object ? Object.entries(v).sort() : v
-);
 
 // src/types/config/validateFieldChange.ts
 var allowFieldSchemaChange = true;
@@ -27730,6 +27730,7 @@ export {
   actionTextTemplate,
   baseLayout1,
   generateMigrations,
+  jsonStringify,
   messageLayout1,
   parseRequestBody,
   teenyHono

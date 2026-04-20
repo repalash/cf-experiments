@@ -30,6 +30,7 @@ import {
   MigrationHelperRaw,
   OpenApiExtension,
   PocketUIExtension,
+  jsonStringify,
 } from './teenybase_lib_0.0.15.js'
 import { config } from './config.js'
 import { renderMigrateUI } from './migrate_ui.html.js'
@@ -284,7 +285,10 @@ app.post('/_teeny/migrate/apply-diff', async (c) => {
     // modify $settings (it passes `stored` back to apply()) and correctly does
     // not trigger this check.
     const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
-    if (JSON.stringify(prev ?? null) !== JSON.stringify(baselineApplied)) {
+    // Sorted stringify so key-order differences between client and server
+    // serializations don't cause false DRIFTs. Same helper teenybase core
+    // uses in validateSettingsChange.
+    if (jsonStringify(prev ?? null) !== jsonStringify(baselineApplied)) {
       return c.json({
         error: 'Database state changed since preview was generated (another apply ran). Click Generate preview again.',
         code: 'DRIFT',
