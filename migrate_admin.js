@@ -319,15 +319,16 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
       try {
         applied = await helper.apply(migrations, nextStamped, baselineVersion)
       } catch (e) {
-        // CAS failure surfaces as a "malformed JSON" SQLite error from our json() trick.
-        const msg = String(e?.message ?? e)
-        if (msg.includes('malformed JSON') || msg.includes('version_conflict')) {
+        // D1 wraps SQLite errors — the actionable text lives in `.cause.message`
+        // (e.g. "near 'FOO': syntax error"). `.message` alone is often just "D1_ERROR".
+        const detail = e?.cause?.message || e?.errorMessage || e?.message || String(e)
+        if (detail.includes('malformed JSON') || detail.includes('version_conflict')) {
           return c.json({
             error: 'Database state changed since preview was generated (another apply ran). Refresh and try again.',
             code: 'DRIFT',
           }, 409)
         }
-        throw e
+        return c.json({ error: detail }, 400)
       }
       // Client compares `version` to the `baselineVersion` it sent. Any advance
       // means D1 is ahead of the bundled config.js and the user needs to paste
@@ -335,7 +336,8 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
       // config content didn't change.
       return c.json({ applied, version: nextStamped.version })
     } catch (e) {
-      return c.json({ error: String(e?.message ?? e) }, 400)
+      const detail = e?.cause?.message || e?.errorMessage || e?.message || String(e)
+      return c.json({ error: detail }, 400)
     }
   })
 
