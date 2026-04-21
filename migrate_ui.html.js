@@ -20,7 +20,7 @@ export function renderMigrateUI(data) {
 <title>Teenybase — Migration Admin</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
   /* ---- Reset ---- */
   *, *::before, *::after { box-sizing: border-box; }
@@ -79,7 +79,9 @@ export function renderMigrateUI(data) {
     /* type */
     --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-    --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px;
+    --font-display: 'Instrument Serif', 'IBM Plex Serif', Georgia, serif;
+    --fs-xs: 13px; --fs-sm: 14px; --fs-md: 15px; --fs-lg: 17px; --fs-xl: 19px;
+    --fs-display: 28px;
   }
 
   /* ---- Base ---- */
@@ -108,36 +110,51 @@ export function renderMigrateUI(data) {
   ::selection { background: rgba(255,140,66,0.3); color: var(--text); }
   :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
-  /* ---- Site header ---- */
+  /* ---- Site header — editorial wordmark, restrained meta ---- */
   header.site {
-    padding: var(--s-5) var(--s-6) var(--s-4);
+    padding: var(--s-6) var(--s-6) var(--s-5);
     border-bottom: 1px solid var(--line);
     display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-5);
   }
   header.site h1 {
-    font-size: var(--fs-lg); font-weight: 500;
-    letter-spacing: -0.018em;
-    display: flex; align-items: baseline; gap: 10px;
+    display: flex; align-items: baseline; gap: 14px;
+    font-weight: 400;
   }
   header.site .brand {
+    font-family: var(--font-display);
+    font-size: var(--fs-display);
+    letter-spacing: -0.01em;
     color: var(--text);
+    line-height: 1;
     display: inline-flex; align-items: baseline; gap: 10px;
   }
   header.site .brand::before {
     content: ''; display: inline-block;
-    width: 6px; height: 6px;
+    width: 8px; height: 8px;
     background: var(--accent);
     border-radius: 1px;
-    transform: translateY(-1px);
+    transform: translateY(-4px);
   }
-  header.site .slash { color: var(--muted); font-weight: 300; padding: 0 1px; }
-  header.site .sub { color: var(--dim); font-size: var(--fs-md); font-weight: 400; letter-spacing: -0.01em; }
+  header.site .slash {
+    color: var(--muted);
+    font-family: var(--font-display);
+    font-size: calc(var(--fs-display) - 4px);
+    font-weight: 300;
+    padding: 0 2px;
+  }
+  header.site .sub {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-size: calc(var(--fs-display) - 4px);
+    color: var(--dim);
+    letter-spacing: -0.005em;
+  }
   header.site .meta {
     color: var(--faint);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     text-transform: uppercase;
-    letter-spacing: 0.16em;
+    letter-spacing: 0.18em;
     font-variant-numeric: tabular-nums;
   }
 
@@ -156,16 +173,17 @@ export function renderMigrateUI(data) {
     display: flex; flex-direction: column; gap: var(--s-4);
   }
   .panel h2 {
-    font-size: 11px; font-weight: 600;
+    font-size: var(--fs-xs); font-weight: 600;
     color: var(--dim);
-    text-transform: uppercase; letter-spacing: 0.16em;
+    text-transform: uppercase; letter-spacing: 0.14em;
     display: flex; align-items: center; gap: 10px;
+    line-height: 1;
   }
   .panel h2::before {
     content: ''; display: inline-block;
-    width: 4px; height: 4px; border-radius: 1px;
+    width: 4px; height: 12px; border-radius: 1px;
     background: var(--muted);
-    transform: translateY(-1px);
+    transform: translateY(0);
   }
   #dangerPanel h2 { color: var(--danger); }
   #dangerPanel h2::before { background: var(--danger); }
@@ -193,11 +211,11 @@ export function renderMigrateUI(data) {
   .step-header { display: flex; align-items: center; gap: var(--s-3); margin-bottom: 2px; }
   .step-num {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 22px; height: 22px; border-radius: 50%;
+    width: 24px; height: 24px; border-radius: 50%;
     background: transparent; border: 1px solid var(--line-strong);
     color: var(--faint);
     font-family: var(--font-mono);
-    font-size: 11px; font-weight: 500;
+    font-size: var(--fs-xs); font-weight: 500;
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
     transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -206,8 +224,8 @@ export function renderMigrateUI(data) {
     background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
   }
   .step-title {
-    font-size: 11px; font-weight: 600; color: var(--dim);
-    text-transform: uppercase; letter-spacing: 0.16em;
+    font-size: var(--fs-xs); font-weight: 600; color: var(--dim);
+    text-transform: uppercase; letter-spacing: 0.14em;
   }
   #migratePanel .step .hint { margin-top: 0; }
 
@@ -221,8 +239,8 @@ export function renderMigrateUI(data) {
     padding: var(--s-3) var(--s-4);
   }
   #diffOutput .diff-box h3 {
-    font-size: 10px; font-weight: 600; color: var(--faint);
-    text-transform: uppercase; letter-spacing: 0.18em;
+    font-size: var(--fs-xs); font-weight: 600; color: var(--faint);
+    text-transform: uppercase; letter-spacing: 0.14em;
     margin-bottom: var(--s-3);
   }
 
@@ -297,12 +315,12 @@ export function renderMigrateUI(data) {
   }
   .actions .group {
     display: flex; gap: var(--s-2); align-items: center;
-    color: var(--dim); font-size: var(--fs-xs);
+    color: var(--dim); font-size: var(--fs-sm);
   }
 
   button {
     background: var(--accent); color: var(--accent-ink);
-    padding: 7px 14px; border-radius: var(--r-sm);
+    padding: 8px 16px; border-radius: var(--r-sm);
     font-size: var(--fs-sm); font-weight: 500;
     transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
   }
@@ -316,7 +334,7 @@ export function renderMigrateUI(data) {
   button.ghost {
     background: transparent; color: var(--dim);
     border: 1px solid var(--line-strong);
-    padding: 6px 13px;
+    padding: 7px 15px;
   }
   button.ghost:hover { background: var(--bg-3); color: var(--text); }
   button.ghost:disabled { background: transparent; color: var(--muted); border-color: var(--line); }
@@ -324,7 +342,7 @@ export function renderMigrateUI(data) {
   button.danger:hover { background: #e46961; }
 
   .status-msg {
-    color: var(--dim); font-size: var(--fs-xs);
+    color: var(--dim); font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
   }
 
@@ -391,11 +409,11 @@ export function renderMigrateUI(data) {
   /* ---- Status chips — dot indicator instead of full color fill ---- */
   .status-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .status-row .item {
-    display: inline-flex; align-items: center; gap: 7px;
-    font-size: var(--fs-xs);
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     line-height: 1;
-    padding: 7px 12px 7px 10px;
+    padding: 8px 13px 8px 11px;
     border: 1px solid var(--line);
     border-radius: 999px;
     background: transparent;
@@ -424,19 +442,19 @@ export function renderMigrateUI(data) {
   }
   .routes .route { display: flex; gap: var(--s-3); align-items: baseline; line-height: 1.8; }
   .routes .label {
-    color: var(--faint); min-width: 60px;
+    color: var(--faint); min-width: 64px;
     font-weight: 500; text-transform: uppercase;
-    font-size: 10px; letter-spacing: 0.16em;
+    font-size: var(--fs-xs); letter-spacing: 0.14em;
     font-family: var(--font-mono);
   }
   .routes a {
-    color: var(--link); font-family: var(--font-mono); font-size: var(--fs-xs);
+    color: var(--link); font-family: var(--font-mono); font-size: var(--fs-sm);
     border-bottom: 1px dashed transparent; transition: border-color 120ms ease;
   }
   .routes a:hover { border-bottom-color: var(--link); }
   .routes .tmpl {
     color: var(--dim); font-family: var(--font-mono);
-    font-size: var(--fs-xs); overflow-wrap: anywhere; line-height: 1.7;
+    font-size: var(--fs-sm); overflow-wrap: anywhere; line-height: 1.7;
   }
 
   /* ---- Sync panel list — tighter reading rhythm ---- */
