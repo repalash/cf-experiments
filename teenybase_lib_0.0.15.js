@@ -24476,22 +24476,49 @@ var InternalKV = class {
     this.tn = `"${tableName}"`;
   }
   tn;
+  // Pure entry-build: single source of truth for the name/sql/revert triple.
+  // setup() runs + returns it; preview endpoints can call this without side effects.
+  // Fixed 00000 prefix reserves an infra slot distinct from user migrations (≥ 10000).
+  previewEntry(version2) {
+    if (version2 < 0) return null;
+    const sql2 = `CREATE TABLE IF NOT EXISTS ${this.tn} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expiry INTEGER NULL)`;
+    return {
+      name: "00000_create_internal_kv.sql",
+      sql: sql2,
+      sql_revert: `DROP TABLE IF EXISTS ${this.tn}`
+    };
+  }
   async setup(version2) {
-    if (version2 >= 0) {
-      const sql2 = `
-            CREATE TABLE IF NOT EXISTS ${this.tn} (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                expiry INTEGER NULL
-            )`.split("\n").map((l) => l.trim()).join(" ");
-      await this.db.rawSQL({ q: sql2, v: [] }).run();
-    }
+    const entry = this.previewEntry(version2);
+    if (!entry) return null;
+    await this.db.rawSQL({ q: entry.sql, v: [] }).run();
+    return entry;
   }
   async get(key, field) {
     const rnd = "_" + Math.random().toString(36).substring(7);
     const q = `SELECT (${field || "value"}) as ${rnd} FROM ${this.tn} WHERE key = ? AND (expiry IS NULL OR expiry > unixepoch(CURRENT_TIMESTAMP))`;
     const res = await this.db.rawSQL({ q, v: [key] }).run();
     return res?.[0] ? res[0][rnd] : null;
+  }
+  // Returns the SELECT as a D1Query so callers can batch reads (see MigrationHelperRaw.dbSettings).
+  // Column alias is `value` for direct row-shape consumption.
+  getQuery(key, field = "value") {
+    return {
+      q: `SELECT ${field} AS value FROM ${this.tn} WHERE key = ? AND (expiry IS NULL OR expiry > unixepoch(CURRENT_TIMESTAMP))`,
+      v: [key]
+    };
+  }
+  // CAS verify statement: succeeds when `key`'s current value matches `expected`
+  // (stored as TEXT, so numbers are coerced via String()). On mismatch, json() on a
+  // non-JSON literal raises "malformed JSON" → SQLite aborts the enclosing
+  // rawSQLTransaction batch. `expected === null` checks "row does not exist" via
+  // SQL-level IS NULL — no sentinel string required.
+  casVerifyQuery(key, expected) {
+    const match2 = expected === null ? "IS NULL" : "= ?";
+    return {
+      q: `SELECT json(CASE WHEN (SELECT value FROM ${this.tn} WHERE key = ?) ${match2} THEN '{}' ELSE 'version_conflict' END)`,
+      v: expected === null ? [key] : [key, String(expected)]
+    };
   }
   async pop(key, field) {
     const rnd = "_" + Math.random().toString(36).substring(7);
@@ -24558,20 +24585,22 @@ var InternalIdentities = class {
     this.db = db;
     this.tableName = tableName;
   }
+  // Pure entry-build: setup() calls this and runs the SQL; preview endpoints call
+  // it alone. Fixed 00001 prefix — infra slot, below user migrations (≥ 10000).
+  previewEntry(version2) {
+    if (version2 < 0) return null;
+    const sql2 = `CREATE TABLE IF NOT EXISTS "${this.tableName}" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider TEXT NOT NULL, provider_id TEXT, identity_data TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, provider))`;
+    return {
+      name: "00001_create_auth_identities.sql",
+      sql: sql2,
+      sql_revert: `DROP TABLE IF EXISTS "${this.tableName}"`
+    };
+  }
   async setup(version2) {
-    if (version2 >= 0) {
-      const sql2 = `
-            CREATE TABLE IF NOT EXISTS "${this.tableName}" (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                provider_id TEXT,
-                identity_data TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(user_id, provider)
-            )`.split("\n").map((l) => l.trim()).join(" ");
-      await this.db.rawSQL({ q: sql2, v: [] }).run();
-    }
+    const entry = this.previewEntry(version2);
+    if (!entry) return null;
+    await this.db.rawSQL({ q: entry.sql, v: [] }).run();
+    return entry;
   }
   async insert(userId, provider, providerId, identityData) {
     const q = `INSERT OR IGNORE INTO "${this.tableName}" (id, user_id, provider, provider_id, identity_data) VALUES (?, ?, ?, ?, ?)`;
@@ -24946,7 +24975,6 @@ var databaseSettingsSchema = external_exports.object({
   jwtIssuer: external_exports.string().optional(),
   jwtAlgorithm: external_exports.string().optional(),
   jwtAllowedIssuers: external_exports.array(allowedIssuerSchema).optional(),
-  version: external_exports.number().optional(),
   appName: external_exports.string().optional(),
   appUrl: external_exports.string(),
   actions: external_exports.array(zSQLAction).optional(),
@@ -25023,17 +25051,42 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
       await this.db.rawSQL({ q: sql2, v: [] }).run();
     }
   }
+  // Batched read: $settings (config JSON) + $settings_version (monotonic counter)
+  // returned from a single D1 batch. Callers compute the `lastVersion` CAS token
+  // they later pass to apply() from the `version` field here.
   async dbSettings() {
     if (!this.db.auth.superadmin) throw new HTTPException(403, { message: "Forbidden" });
-    const settings = await this.kv.get("$settings");
-    return settings ? JSON.parse(settings) : void 0;
+    const res = await this.db.rawSQLTransaction([
+      this.kv.getQuery("$settings"),
+      this.kv.getQuery("$settings_version")
+    ]).run() ?? [[], []];
+    let settings;
+    let version2 = null;
+    const sv = res[0]?.[0]?.value;
+    if (sv) {
+      try {
+        settings = JSON.parse(sv);
+      } catch {
+      }
+    }
+    const vv = res[1]?.[0]?.value;
+    if (vv) {
+      const n = parseInt(vv, 10);
+      if (Number.isFinite(n)) version2 = n;
+    }
+    return { settings, version: version2 };
   }
   async list() {
     if (!this.db.auth.superadmin) throw new HTTPException(403, { message: "Forbidden" });
     const q = `SELECT id, name, sql, sql_revert FROM ${this.tableName}`;
     return await this.db.rawSQL({ q, v: [] }).run() || [];
   }
-  async apply(migrations, settings) {
+  // settings optional: when omitted, apply only records migration rows (used by $Database.setup
+  // to register infra migrations). When provided, `lastVersion` is the caller-supplied CAS
+  // token fetched from dbSettings().version — null means "fresh DB, $settings_version doesn't
+  // exist yet". Apply prepends a CAS statement that aborts the whole batch via SQLite's
+  // malformed-JSON error if another apply already advanced the counter.
+  async apply(migrations, settings, lastVersion) {
     if (!this.db.auth.superadmin) throw new HTTPException(403, { message: "Forbidden" });
     const last = await this.list();
     const names = [];
@@ -25056,10 +25109,19 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
         }
       ];
     }).filter((q) => !!q);
-    const settings1 = JSON.stringify(settings);
-    prepared.splice(0, 0, this.kv.setQuery("$settings", settings1));
-    prepared.push(this.kv.setQuery("$settings_" + Date.now(), settings1));
-    prepared.push(this.kv.setQuery("$settings_version", settings.version?.toString() ?? "0"));
+    if (settings) {
+      if (lastVersion === void 0) throw new Error("apply: lastVersion is required when settings is provided (pass null for fresh DB)");
+      const nextVersion = (lastVersion ?? -1) + 1;
+      const settings1 = JSON.stringify(settings);
+      prepared.splice(
+        0,
+        0,
+        this.kv.casVerifyQuery("$settings_version", lastVersion),
+        this.kv.setQuery("$settings", settings1)
+      );
+      prepared.push(this.kv.setQuery("$settings_" + Date.now(), settings1));
+      prepared.push(this.kv.setQuery("$settings_version", String(nextVersion)));
+    }
     if (!prepared.length) return [];
     try {
       await this.db.rawSQLTransaction(prepared).run();
@@ -25078,8 +25140,8 @@ var MigrationHelper = class extends MigrationHelperRaw {
     method: "get",
     handler: async () => {
       const migrations = await this.list();
-      const settings = await this.dbSettings();
-      return { migrations, settings: settings || this.db.settings };
+      const { settings, version: version2 } = await this.dbSettings();
+      return { migrations, settings: settings || this.db.settings, version: version2 };
     },
     zod: () => ({
       description: "List all migrations",
@@ -25091,7 +25153,8 @@ var MigrationHelper = class extends MigrationHelperRaw {
             "application/json": {
               schema: external_exports.object({
                 settings: databaseSettingsSchema,
-                migrations: external_exports.array(zDBMigration)
+                migrations: external_exports.array(zDBMigration),
+                version: external_exports.number().nullable()
               })
             }
           }
@@ -25102,21 +25165,22 @@ var MigrationHelper = class extends MigrationHelperRaw {
     path: "/migrations",
     method: "post",
     handler: async (data) => {
-      const migrations = await this.apply(data.migrations, data.settings);
-      if (!migrations) throw new HTTPException(500, { message: "Unable to apply migrations" });
-      return { applied: migrations };
+      const applied = await this.apply(data.migrations, data.settings, data.lastVersion ?? null);
+      if (!applied) throw new HTTPException(500, { message: "Unable to apply migrations" });
+      return { applied };
     },
     zod: () => ({
       description: "Apply migrations",
       request: {
         headers: external_exports.object({ authorization: external_exports.string().min(1).max(255) }).describe("Admin Auth token with superadmin role"),
         body: {
-          description: "All migrations and new DB settings. New migrations will be applied and old migrations will be checked for db match",
+          description: "All migrations, new DB settings, and the lastVersion CAS token (from GET /migrations). The batch aborts if $settings_version has advanced since the caller read it.",
           content: {
             "application/json": {
               schema: external_exports.object({
                 settings: databaseSettingsSchema,
-                migrations: external_exports.array(zDBMigration)
+                migrations: external_exports.array(zDBMigration),
+                lastVersion: external_exports.number().nullable()
               })
             }
           },
@@ -25747,10 +25811,6 @@ var $Database = class extends $DatabaseRawImpl {
     this.identities = hasIdentitiesExtension(this.settings) ? new InternalIdentities(this) : null;
     this.extensions.push(new MigrationHelper(this, this.kv, void 0));
     this.secretResolver = new SecretResolver(() => c.env, SecretResolver.DEFAULT_KEY_ENV);
-    const sv = c.req.header("DDB_SETTINGS_VERSION");
-    if (sv && parseInt(sv) !== this.settings.version) {
-      throw new HTTPException(500, { message: "DDB_SETTINGS_VERSION_MISMATCH" });
-    }
     c.set("settings", this.settings);
     if (this.c.get("auth")) this.auth = this.c.get("auth");
     else c.set("auth", this.auth);
@@ -25789,22 +25849,37 @@ var $Database = class extends $DatabaseRawImpl {
   async setup() {
     if (!this.auth.superadmin) throw new HTTPException(this.auth.uid ? 403 : 401, { message: "Unauthorized, only superadmin can setup database" });
     const version2 = 0;
-    if (version2 >= 0) {
-    }
-    await Promise.all([
-      this.kv.setup(version2),
-      this.identities?.setup(version2),
-      ...this.extensions.map((e) => e.setup && e.setup(version2)),
-      ...this.settings.tables.map((t) => this.table(t.name).setup(version2))
+    const tag = (source, thunk) => Promise.resolve().then(thunk).catch((e) => {
+      if (e instanceof HTTPException) {
+        throw new HTTPException(e.status, { message: `[setup:${source}] ${e.message}` });
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new HTTPException(500, { message: `[setup:${source}] ${msg}` });
+    });
+    const results = await Promise.all([
+      tag("kv", () => this.kv.setup(version2)),
+      tag("identities", () => this.identities?.setup(version2) ?? null),
+      ...this.extensions.map((e) => tag(`extension:${e.constructor.name}`, () => e.setup ? e.setup(version2) : null)),
+      ...this.settings.tables.map((t) => tag(`table:${t.name}`, () => this.table(t.name).setup(version2)))
     ]);
+    const infraEntries = results.filter(
+      (r) => !!r && typeof r === "object" && "name" in r && "sql" in r
+    );
+    if (infraEntries.length) {
+      const helper = this.extensions.find((e) => e instanceof MigrationHelper);
+      if (helper) {
+        try {
+          await helper.apply(infraEntries);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          throw new HTTPException(500, { message: `[setup:record-infra] Infra tables created but recording into _db_migrations failed: ${msg}. Retry Setup \u2014 idempotent.` });
+        }
+      }
+    }
     const settings = await this.kv.get("$settings");
     let message = "Success";
     if (!settings) {
       message = "Migrations not run yet - $settings not found - Run migrations to update $settings in the db";
-    } else {
-      const settings2 = JSON.parse(settings);
-      if (settings2.version !== this.settings.version)
-        message = `Settings version mismatch - ${settings2.version} !== ${this.settings.version} - deploy the worker again with the latest settings`;
     }
     return message;
   }
@@ -26531,7 +26606,6 @@ var $Database = class extends $DatabaseRawImpl {
       return {
         status: "ok",
         timestamp: Date.now(),
-        version: this.settings.version,
         appName: this.settings.appName
       };
     },
@@ -27620,17 +27694,13 @@ function validateTableChange(nextTable, lastTable, nextSettings, path = ["table"
 // src/types/config/validateSettingsChange.ts
 function validateSettingsChange(nextConfig, lastConfig) {
   nextConfig = zParseWithPath(databaseSettingsSchema, nextConfig, ["settings"]);
-  if (nextConfig.version !== void 0) throw zCustomError(`Database settings version should not be set manually`, "settings", "version");
   {
     const n = { ...nextConfig };
-    delete n.version;
     delete n["//"];
     const l = { ...lastConfig };
-    delete l.version;
     delete l["//"];
     if (jsonStringify(n) === jsonStringify(l)) return { config: null, changes: null };
   }
-  nextConfig.version = (nextConfig?.version ?? -1) + 1;
   const issues = [];
   const res = { create: [], drop: [], alter: [] };
   for (const table of nextConfig.tables) {
@@ -27667,7 +27737,16 @@ function validateSettingsChange(nextConfig, lastConfig) {
 }
 
 // src/sql/schema/generateMigrations.ts
-function generateMigrations(nextConfig, lastConfig, index = 0) {
+var USER_MIGRATION_START = 1e4;
+function nextUserIndex(migrations) {
+  const userRows = migrations.filter((m) => {
+    const n = parseInt(String(m.name).split("_")[0], 10);
+    return Number.isFinite(n) && n >= USER_MIGRATION_START;
+  });
+  if (!userRows.length) return USER_MIGRATION_START;
+  return parseInt(String(userRows[userRows.length - 1].name).split("_")[0], 10) + 1;
+}
+function generateMigrations(nextConfig, lastConfig, index = USER_MIGRATION_START) {
   let res;
   try {
     res = validateSettingsChange(nextConfig, lastConfig);
@@ -27679,7 +27758,7 @@ function generateMigrations(nextConfig, lastConfig, index = 0) {
   }
   const { config: config2, changes } = res;
   if (!changes) return { migrations: [], config: config2, changes: null };
-  const name = (op, table) => `${String(index++).padStart(4, "0")}_${op}_table_${table.name}.sql`;
+  const name = (op, table) => `${String(index++).padStart(5, "0")}_${op}_table_${table.name}.sql`;
   const others = (table) => config2.tables.filter((t) => t.name !== table.name);
   const migrations = [
     ...changes.create.map((item) => ({
@@ -27720,6 +27799,7 @@ export {
   D1RunFailEvent,
   HTTPError,
   Hono2 as Hono,
+  InternalIdentities,
   InternalKV,
   MigrationHelperRaw,
   OpenApiExtension,
@@ -27727,12 +27807,15 @@ export {
   PreparedQuery,
   ProcessError,
   SecretResolver,
+  USER_MIGRATION_START,
   actionLinkTemplate,
   actionTextTemplate,
   baseLayout1,
   generateMigrations,
+  hasIdentitiesExtension,
   jsonStringify,
   messageLayout1,
+  nextUserIndex,
   parseRequestBody,
   teenyHono
 };

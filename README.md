@@ -57,7 +57,7 @@ From the worker's overview, click **Edit code**.
 **Fallback if drag-drop fails** (Safari, large batches, etc.):
 - Click the `+` next to the file list → "Create new file" → name it exactly (e.g. `config.js`) → paste contents → save.
 - Repeat for every file.
-- For `migrations/`, first create the folder by typing `migrations/0000_create_table_users.sql` in the filename — the editor creates the folder automatically.
+- For `migrations/`, first create the folder by typing `migrations/10000_create_table_users.sql` in the filename — the editor creates the folder automatically.
 
 ### 5. Deploy
 Click **Save and deploy**.
@@ -89,7 +89,7 @@ On first visit the status bar shows `_ddb_internal_kv` and `_db_migrations` as m
 4. Copy the new config from the post-apply modal → paste into `config.js` in the CF editor → **Save and deploy**. D1 and `config.js` must stay in sync.
 
 ### 10. Custom SQL (data migrations, seeds, one-off fixes)
-- Give the migration a name (e.g. `seed_admin.sql`). Names starting with `NNNN_` (four digits) are reserved for auto-generated migrations and will be rejected.
+- Give the migration a name (e.g. `seed_admin.sql`). Names starting with `NNNNN_` (five digits) are reserved for auto-generated migrations and will be rejected.
 - Type SQL.
 - Click **Apply & record** — confirm modal shows the SQL. Destructive ops (`DROP`, `TRUNCATE`, unguarded `DELETE`) get a red warning.
 - Recorded in `_db_migrations` so it counts toward future-state tracking.
@@ -104,7 +104,7 @@ Custom SQL requires at least one successful config-diff apply first (so there's 
 - **Status shows "Config: mismatch" and Sync-from-config.js preview contains DROPs** — `config.js` is *older* than what D1 has. Use "Show config to paste into worker.js" instead; don't apply the DROP preview.
 - **500 on `/api/v1/*` but `/_teeny/migrate` works** — `config.js` has a parse error. Fix it in the editor and redeploy. The admin UI stays reachable on purpose so you can recover.
 - **`_db_migrations` out of sync with actual D1 schema** — click Clear DB (danger zone) to drop everything, run Setup again, Apply. All data is lost.
-- **"Custom names cannot start with a 4-digit prefix"** — rename without the `NNNN_` prefix. Examples: `seed.sql`, `backfill_roles.sql`, `fix_20260420.sql`.
+- **"Custom names cannot start with a 5-digit prefix"** — rename without the `NNNNN_` prefix. Examples: `seed.sql`, `backfill_roles.sql`, `fix_20260420.sql`.
 
 ## Scope & limitations
 
@@ -120,7 +120,7 @@ gives you the teenybase `$Database` instance; use its `.table(name).select({...}
 `/api/v1/`. The sample `/` handler is a working template.
 
 **New admin endpoints** go in `migrate_admin.js`. Routes register on the sub-app
-with relative paths (`app.get('/status', …)`, `app.post('/apply-diff', …)`),
+with relative paths (`app.get('/status', …)`, `app.post('/apply', …)`),
 so you don't repeat the `/_teeny/migrate` prefix. The `adminGate` middleware
 on the sub-app handles CSRF + D1 binding + Basic auth — no boilerplate
 per handler. If the UI needs to call the new endpoint, add a `fetch('./migrate/…')`

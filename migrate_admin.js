@@ -5,49 +5,30 @@
 //
 // Routes (all HTTP Basic auth + CSRF + D1-binding gated):
 //   GET  /                   → HTML admin page
-//   GET  /status             → metadata tables + drift state + baseline
-//   GET  /applied-config     → stripped applied config for copy-paste
+//   GET  /status             → metadata tables + applied config + version + nextIndex
 //   GET  /history            → rows from _db_migrations
 //   GET  /clear-preview      → SQL the /clear endpoint would execute
+//   GET  /setup-preview      → infra migration entries /setup would record
 //   POST /generate           → diff preview (no writes)
 //   POST /setup              → create _ddb_internal_kv + _db_migrations
-//   POST /apply-diff         → apply approved migrations; advances $settings
-//   POST /apply-custom       → run arbitrary named SQL (data-only); $settings unchanged
+//   POST /apply              → run migrations + advance $settings (auto / custom / mark-applied — see handler)
 //   POST /clear              → drop every user table + teenybase metadata
 
 import {
   Hono,
   $DatabaseRawImpl,
   InternalKV,
+  InternalIdentities,
   MigrationHelperRaw,
+  USER_MIGRATION_START,
   generateMigrations,
+  hasIdentitiesExtension,
   jsonStringify,
+  nextUserIndex,
 } from './teenybase_lib_0.0.15.js'
 import { renderMigrateUI } from './migrate_ui.html.js'
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
-
-// Quote a SQLite identifier safely, escaping embedded `"`.
-function q(identifier) {
-  return '"' + String(identifier).replace(/"/g, '""') + '"'
-}
-
-// Strip fields teenybase auto-manages (`version`, `'//'`). validateSettingsChange
-// rejects manually-set `version`, so we strip before passing into generateMigrations.
-function stripManagedFields(cfg) {
-  if (!cfg || typeof cfg !== 'object') return cfg
-  const { version, '//': _meta, ...clean } = cfg
-  return clean
-}
-
-// Drift-guard compare for the auto-migration apply path — name + sql only.
-function migrationsEqual(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i]?.name !== b[i]?.name || a[i]?.sql !== b[i]?.sql) return false
-  }
-  return true
-}
 
 // Admin-route middleware. Enforces (in order):
 // Sec-Fetch-Site (CSRF — Basic auth is auto-sent on credentialed cross-origin
@@ -86,7 +67,7 @@ async function buildClearSql(d1, teenybaseInternal) {
   const allTables = (rows?.results ?? []).map(r => r.name)
   const names = allTables.filter(n => !n.startsWith('_') || internal.has(n))
   const skipped = allTables.filter(n => n.startsWith('_') && !internal.has(n))
-  const stmts = names.map(n => `DROP TABLE IF EXISTS ${q(n)}`)
+  const stmts = names.map(n => `DROP TABLE IF EXISTS "${n}"`)
   const sql = stmts.length
     ? 'PRAGMA foreign_keys = OFF;\n' + stmts.join(';\n') + ';\nPRAGMA foreign_keys = ON;'
     : '-- No tables to drop.'
@@ -99,29 +80,40 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
   const app = new Hono()
   app.use('*', createAdminGate(user, password))
 
+  // Memoized per-request via Hono's c.set/c.get. Several handlers (/status, /apply,
+  // /setup) reach into this from multiple places; constructing fresh instances every
+  // time is pure waste, and sharing the same db.auth across a request avoids subtle
+  // divergence if any handler mutates it.
   const getAdminDb = (c) => {
+    const cached = c.get('adminDb')
+    if (cached) return cached
     const db = new $DatabaseRawImpl(c.env.TEENY_PRIMARY_DB)
     db.auth.superadmin = true
     const kv = new InternalKV(db, config._kvTableName)
+    const identities = hasIdentitiesExtension(config) ? new InternalIdentities(db) : null
     const helper = new MigrationHelperRaw(db, kv)
-    return { db, kv, helper }
+    const adminDb = { db, kv, identities, helper }
+    c.set('adminDb', adminDb)
+    return adminDb
   }
-  const getAppliedSettings = async (c) => {
+  // Returns {settings, version} in a single batch read. Both pieces are needed for
+  // every admin flow (settings for drift/diff, version as CAS token for apply).
+  const getDbState = async (c) => {
     const { helper } = getAdminDb(c)
-    return (await helper.dbSettings().catch(() => null)) ?? undefined
+    return await helper.dbSettings().catch(() => ({ settings: undefined, version: null }))
   }
   const internalTables = (c) => {
-    const { kv, helper } = getAdminDb(c)
-    return [kv.tableName, helper.tableName]
+    const { kv, identities, helper } = getAdminDb(c)
+    return [kv.tableName, helper.tableName, ...(identities ? [identities.tableName] : [])]
   }
 
   app.get('/', async (c) => {
     // applied (from D1) drives editor pre-fill; imported (from config.js) is for "Sync from config.js".
-    const applied = await getAppliedSettings(c)
+    const { settings: applied } = await getDbState(c)
     const { kv, helper } = getAdminDb(c)
     const data = {
-      applied: applied ? stripManagedFields(applied) : null,
-      imported: stripManagedFields(config),
+      applied: applied ?? null,
+      imported: config,
       tables: { kv: kv.tableName, migrations: helper.tableName },
     }
     return c.html(renderMigrateUI(data), 200, {
@@ -147,38 +139,39 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
     let kvReady = false
     let migrationsReady = false
     let appliedCount = 0
-    let lastName = null
-    let nextIndex = 0
+    let nextIndex = USER_MIGRATION_START
 
     try {
-      await c.env.TEENY_PRIMARY_DB.prepare(`SELECT 1 FROM ${q(kvTable)} LIMIT 1`).first()
+      await c.env.TEENY_PRIMARY_DB.prepare(`SELECT 1 FROM "${kvTable}" LIMIT 1`).first()
       kvReady = true
     } catch { /* table missing */ }
 
     try {
-      // maxIdx looks only at NNNN_-prefixed names so custom-SQL entries can't
-      // corrupt the counter. CAST to INTEGER to keep it correct past 9999.
+      // maxIdx looks only at user-band NNNNN_ rows (>= 10000) so infra entries
+      // don't skew the next-user-index.
       const row = await c.env.TEENY_PRIMARY_DB
         .prepare(
           `SELECT
              COUNT(*) AS n,
-             (SELECT name FROM ${q(migrationsTable)} ORDER BY id DESC LIMIT 1) AS last,
-             (SELECT MAX(CAST(substr(name,1,4) AS INTEGER)) FROM ${q(migrationsTable)}
-                WHERE name GLOB '[0-9][0-9][0-9][0-9]_*') AS maxIdx
-           FROM ${q(migrationsTable)}`,
+             (SELECT MAX(CAST(substr(name,1,5) AS INTEGER)) FROM "${migrationsTable}"
+                WHERE name GLOB '[0-9][0-9][0-9][0-9][0-9]_*'
+                  AND CAST(substr(name,1,5) AS INTEGER) >= ${USER_MIGRATION_START}) AS maxIdx
+           FROM "${migrationsTable}"`,
         )
         .first()
       migrationsReady = true
       appliedCount = Number(row?.n ?? 0)
-      lastName = row?.last ?? null
       if (row?.maxIdx != null && Number.isFinite(Number(row.maxIdx))) nextIndex = Number(row.maxIdx) + 1
     } catch { /* table missing */ }
 
     // "not-applied" = DB has never been bootstrapped from any config.
     let configSync = 'not-applied'
     let applied = null
+    let version = null
     if (kvReady && migrationsReady) {
-      applied = (await getAppliedSettings(c)) ?? null
+      const state = await getDbState(c)
+      applied = state.settings ?? null
+      version = state.version
       if (applied) {
         try {
           const { migrations } = generateMigrations(config, applied, 0)
@@ -190,18 +183,13 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
     return c.json({
       setup: { kv: kvReady, migrations: migrationsReady },
       appliedCount,
-      lastName,
       nextIndex,
       configSync,
-      // Drift baseline: client echoes this back on apply-diff to detect concurrent applies.
       applied,
+      // CAS token: client echoes this back as baselineVersion on /apply so the
+      // transaction's CAS SQL aborts if another apply bumped the version.
+      version,
     })
-  })
-
-  app.get('/applied-config', async (c) => {
-    const applied = await getAppliedSettings(c)
-    if (!applied) return c.json({ config: null })
-    return c.json({ config: stripManagedFields(applied) })
   })
 
   app.get('/history', async (c) => {
@@ -218,111 +206,130 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
     return c.json(await buildClearSql(c.env.TEENY_PRIMARY_DB, internalTables(c)))
   })
 
-  // Preview only. Baseline = current applied config (fresh DB → full-create migrations).
+  // Preview only. Server derives startIndex from _db_migrations so preview names match
+  // what /apply would write.
   app.post('/generate', async (c) => {
     let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
     const next = body?.config
-    if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, startIndex? }' }, 400)
-    const startIndex = Number.isFinite(body?.startIndex) ? Math.max(0, body.startIndex | 0) : 0
+    if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config }' }, 400)
 
+    const { helper } = getAdminDb(c)
     try {
-      const prev = await getAppliedSettings(c)
-      const { migrations, extraLogs, changes } = generateMigrations(stripManagedFields(next), prev, startIndex)
-      return c.json({ migrations, extraLogs, changes, applied: prev ?? null })
+      const startIndex = nextUserIndex(await helper.list())
+      const { settings: prev, version } = await getDbState(c)
+      const { migrations, extraLogs, changes } = generateMigrations(next, prev, startIndex)
+      // `version` is the CAS token the client will echo back as baselineVersion on /apply.
+      return c.json({ migrations, extraLogs, changes, applied: prev ?? null, version, startIndex })
     } catch (e) {
       return c.json({ error: String(e?.message ?? e) }, 400)
     }
   })
 
-  // Idempotent — creates the kv + migrations tables (names come from the instances, not hardcoded).
+  // Pure preview — returns the infra entries /setup would record (kv + identities,
+  // not _db_migrations itself which is un-logged bootstrap). Uses previewEntry() so
+  // the displayed SQL is the exact same triple the runtime writes.
+  app.get('/setup-preview', async (c) => {
+    const { kv, identities } = getAdminDb(c)
+    const entries = [kv.previewEntry(0), identities?.previewEntry(0) ?? null]
+      .filter(e => e && typeof e === 'object')
+    return c.json({ entries })
+  })
+
+  // Idempotent. Creates kv/migrations/identities infra tables and records kv+identities
+  // as migration rows in _db_migrations (so sort-and-replay from the log reproduces
+  // them). Mirrors $Database.setup() in core. Retry-safe via CREATE IF NOT EXISTS +
+  // transactional apply.
   app.post('/setup', async (c) => {
-    const { kv, helper } = getAdminDb(c)
+    const { kv, identities, helper } = getAdminDb(c)
+    // Thunk form so sync throws and async rejections both land in the same .catch.
+    const tag = (source, thunk) => Promise.resolve().then(thunk).catch(e => {
+      const err = e instanceof Error ? e : new Error(String(e))
+      err.message = `[setup:${source}] ${err.message}`
+      throw err
+    })
     try {
-      await kv.setup(0)
-      await helper.setup(0)
+      const results = await Promise.all([
+        tag('kv', () => kv.setup(0)),
+        tag('identities', () => identities?.setup(0) ?? null),
+        tag('migrationHelper', () => helper.setup(0)),
+      ])
+      const infraEntries = results.filter(r => r && typeof r === 'object' && 'sql' in r)
+      if (infraEntries.length) {
+        try {
+          await helper.apply(infraEntries)
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          throw new Error(`[setup:record-infra] Infra tables created but recording into _db_migrations failed: ${msg}. Retry Setup — idempotent.`)
+        }
+      }
       return c.json({ ok: true, message: 'Metadata tables ready.' })
     } catch (e) {
       return c.json({ error: String(e?.message ?? e) }, 500)
     }
   })
 
-  // Three call patterns into one endpoint, distinguished by the body:
-  //   1. Auto migrations   — isCustom:false, approvedMigrations = what /generate returned.
-  //   2. Custom SQL        — isCustom:true, approvedMigrations = [{name, sql}] user edited.
-  //   3. Mark as applied   — isCustom:true, approvedMigrations = [] (no SQL, just advance $settings).
-  // `baselineApplied` drift-check guards all three.
-  app.post('/apply-diff', async (c) => {
+  // Single apply endpoint. Three caller intents selected by body shape:
+  //   1. Auto migrations: {config, baselineVersion}  → server computes migrations from diff, writes config as $settings.
+  //   2. Custom SQL:      {config, customSql, customName, baselineVersion}
+  //                                                   → server runs [{name: customName, sql: customSql}] as one entry.
+  //   3. Mark as applied: {config, markAsApplied:true, baselineVersion}
+  //                                                   → no SQL runs, just bumps $settings_version.
+  // Concurrency: MigrationHelperRaw.apply's batch prepends a CAS statement against
+  // $settings_version; if baselineVersion doesn't match the current counter, SQLite's
+  // malformed-JSON error aborts the whole batch → we catch and return 409 DRIFT.
+  app.post('/apply', async (c) => {
     let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
     const next = body?.config
-    if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, approvedMigrations, startIndex?, isCustom?, baselineApplied? }' }, 400)
-    const startIndex = Number.isFinite(body?.startIndex) ? Math.max(0, body.startIndex | 0) : 0
-    const approved = Array.isArray(body?.approvedMigrations) ? body.approvedMigrations : null
-    if (!approved) return c.json({ error: 'approvedMigrations array is required (send the migrations the user confirmed; empty array marks config as applied without running any SQL)' }, 400)
-    const isCustom = body?.isCustom === true
-    // null for fresh DB; undefined = client didn't send it (treat as null).
-    const baselineApplied = (body?.baselineApplied === undefined) ? null : body.baselineApplied
+    if (!next || typeof next !== 'object') return c.json({ error: 'Request body must be { config, customSql?, customName?, markAsApplied?, baselineVersion }' }, 400)
+    const customSql = typeof body?.customSql === 'string' ? body.customSql.trim() : null
+    const customName = typeof body?.customName === 'string' ? body.customName.trim() : null
+    const markAsApplied = body?.markAsApplied === true
+    // baselineVersion must be explicitly sent (null on fresh DB, or the integer returned from /status).
+    if (!body || !('baselineVersion' in body)) return c.json({ error: 'baselineVersion is required (fetch /status first; send its .version field, or null on a fresh DB)' }, 400)
+    const baselineVersion = body.baselineVersion
+    if (baselineVersion !== null && typeof baselineVersion !== 'number') return c.json({ error: 'baselineVersion must be a number or null' }, 400)
+
+    if (customSql && !customName) return c.json({ error: 'customName is required when customSql is present' }, 400)
+    if (markAsApplied && customSql) return c.json({ error: 'markAsApplied and customSql are mutually exclusive' }, 400)
+    // Infra slots 00000–09999 are off-limits for user-submitted migrations.
+    if (customName) {
+      const m = customName.match(/^(\d{5})_.+\.sql$/i)
+      if (!m) return c.json({ error: 'customName must match NNNNN_name.sql (5-digit prefix, ends in .sql)' }, 400)
+      if (parseInt(m[1], 10) < USER_MIGRATION_START) return c.json({ error: `customName prefix < ${USER_MIGRATION_START} is reserved for infra migrations` }, 400)
+    }
 
     const { helper } = getAdminDb(c)
     try {
-      // Drift: compare baselineApplied (what client saw at preview) to current $settings.
-      // apply-custom doesn't rewrite $settings, so it correctly doesn't trigger this.
-      // Sorted jsonStringify to avoid false DRIFTs from key-order differences.
-      const prev = (await helper.dbSettings().catch(() => null)) ?? undefined
-      if (jsonStringify(prev ?? null) !== jsonStringify(baselineApplied)) {
-        return c.json({
-          error: 'Database state changed since preview was generated (another apply ran). Click Generate preview again.',
-          code: 'DRIFT',
-        }, 409)
+      let migrations = []
+      if (customSql) {
+        migrations = [{ name: customName, sql: customSql }]
+      } else if (!markAsApplied) {
+        // Auto path: generate from config diff. Needs current applied (as diff baseline)
+        // and the migrations log (for next-index).
+        const [{ settings: prev }, last] = await Promise.all([
+          helper.dbSettings().catch(() => ({ settings: undefined })),
+          helper.list(),
+        ])
+        migrations = generateMigrations(next, prev, nextUserIndex(last)).migrations
       }
 
-      const { migrations, extraLogs, changes, config: resolvedNext } = generateMigrations(stripManagedFields(next), prev, startIndex)
-      // resolvedNext null = edited config equals prev → no-op.
-      if (!resolvedNext) {
-        return c.json({ applied: [], migrations: [], changes: null, extraLogs: extraLogs ?? [], note: 'Already in sync.', alreadyInSync: true })
+      let applied
+      try {
+        applied = await helper.apply(migrations, next, baselineVersion)
+      } catch (e) {
+        // CAS failure surfaces as a "malformed JSON" SQLite error from our json() trick.
+        const msg = String(e?.message ?? e)
+        if (msg.includes('malformed JSON') || msg.includes('version_conflict')) {
+          return c.json({
+            error: 'Database state changed since preview was generated (another apply ran). Refresh and try again.',
+            code: 'DRIFT',
+          }, 409)
+        }
+        throw e
       }
-
-      // Auto-migration path only: check approvedMigrations matches server recompute.
-      if (!isCustom && !migrationsEqual(approved, migrations)) {
-        return c.json({
-          error: 'Preview SQL no longer matches. Click Generate preview again.',
-          code: 'DRIFT',
-        }, 409)
-      }
-
-      const applied = await helper.apply(approved, resolvedNext)
-      // Client uses this to skip the copy-into-worker.js modal (nothing to paste).
-      const configMatchesImported =
-        jsonStringify(stripManagedFields(resolvedNext)) === jsonStringify(stripManagedFields(config))
-      return c.json({ applied, migrations: approved, changes, extraLogs, configMatchesImported })
-    } catch (e) {
-      return c.json({ error: String(e?.message ?? e) }, 400)
-    }
-  })
-
-  app.post('/apply-custom', async (c) => {
-    let body; try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON body' }, 400) }
-    const name = typeof body?.name === 'string' ? body.name.trim() : ''
-    const sql = typeof body?.sql === 'string' ? body.sql.trim() : ''
-    if (!name) return c.json({ error: 'Migration name is required' }, 400)
-    if (!/\.sql$/i.test(name)) return c.json({ error: 'Migration name must end in .sql' }, 400)
-    // NNNN_ prefix is reserved for auto-generated migrations (collision guard).
-    if (/^\d{4}_/.test(name)) {
-      return c.json({ error: 'Custom names cannot start with a 4-digit prefix (reserved for auto-generated migrations).' }, 400)
-    }
-    if (!sql) return c.json({ error: 'SQL body is empty' }, 400)
-
-    const { helper } = getAdminDb(c)
-    try {
-      // Require an applied baseline — otherwise writing imported config as $settings
-      // on a fresh DB would lie to the drift detector.
-      const stored = await helper.dbSettings().catch(() => null)
-      if (!stored) {
-        return c.json({
-          error: 'No config has been applied yet. Run a config-diff migration (Generate preview → Apply) before using custom SQL.',
-        }, 409)
-      }
-      const applied = await helper.apply([{ name, sql }], stored)
-      return c.json({ applied })
+      // Client uses this to skip the copy-into-worker.js modal when nothing changed.
+      const configMatchesImported = jsonStringify(next) === jsonStringify(config)
+      return c.json({ applied, configMatchesImported })
     } catch (e) {
       return c.json({ error: String(e?.message ?? e) }, 400)
     }

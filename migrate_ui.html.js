@@ -70,7 +70,7 @@ export function renderMigrateUI(data) {
 
   /* ---- Base ---- */
   body { font-family: var(--font-sans); font-size: var(--fs-md); background: var(--bg); color: var(--text); font-feature-settings: "ss01", "cv11"; }
-  code, pre, .mono { font-family: var(--font-mono); }
+  code, pre { font-family: var(--font-mono); }
   ::selection { background: rgba(255,138,61,0.25); }
 
   /* ---- Layout ---- */
@@ -105,7 +105,8 @@ export function renderMigrateUI(data) {
     letter-spacing: 0.12em;
   }
   .panel .hint { color: var(--text-3); font-size: var(--fs-sm); max-width: 72ch; }
-  .panel #dangerPanel h2, #dangerPanel h2 { color: var(--danger); }
+  #dangerPanel h2 { color: var(--danger); }
+  #syncPanel h2 { color: var(--warn); }
 
   /* ---- Form controls ---- */
   label { display: block; font-size: var(--fs-sm); color: var(--text-3); }
@@ -128,6 +129,19 @@ export function renderMigrateUI(data) {
   /* Migration-name input holds a filename — mono reinforces that. */
   input[type=text]   { min-width: 260px; font-family: var(--font-mono); font-size: var(--fs-xs); }
   input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(255,138,61,0.15); }
+  /* Read-only prefix adornment next to the filename input. The prefix + input live in a
+     gap:0 wrapper so the two visually fuse into one control; parent .actions/.group use
+     flex gap for other children. */
+  .name-group { display: inline-flex; align-items: stretch; gap: 0; }
+  .name-prefix {
+    font-family: var(--font-mono); font-size: var(--fs-xs);
+    padding: 6px 10px;
+    background: var(--bg-hover); color: var(--text-3);
+    border: 1px solid var(--border); border-right: 0;
+    border-radius: var(--r-sm) 0 0 var(--r-sm);
+    display: inline-flex; align-items: center;
+  }
+  .name-group > input[type=text] { border-top-left-radius: 0; border-bottom-left-radius: 0; min-width: 200px; }
 
   /* ---- Buttons ---- */
   .actions { display: flex; gap: var(--s-2); align-items: center; flex-wrap: wrap; }
@@ -301,27 +315,21 @@ export function renderMigrateUI(data) {
 </header>
 <main>
 
-  <!-- Routes -->
-  <div class="panel">
-    <h2>Routes</h2>
+  <!-- Status + routes -->
+  <div class="panel" id="statusPanel">
+    <h2>Status</h2>
+    <div class="status-row">
+      <span class="item" id="stKv">KV table: …</span>
+      <span class="item" id="stMig">Migrations table: …</span>
+      <span class="item" id="stCount">Applied: …</span>
+      <span class="item" id="stVersion">Version: …</span>
+    </div>
     <div class="routes">
       <div class="route"><span class="label">CRUD:</span><span class="tmpl">/api/v1/table/{table}/[select | list | view/:id | insert | update | edit/:id | delete]</span></div>
       <div class="route"><span class="label">Auth:</span><span class="tmpl">/api/v1/table/{table}/auth/[sign-up | login-password | refresh-token | ...]</span></div>
       <div class="route"><span class="label">Health:</span><a href="/api/v1/health" target="_blank" rel="noopener">/api/v1/health</a></div>
       <div class="route"><span class="label">Swagger:</span><a href="/api/v1/doc/ui" target="_blank" rel="noopener">/api/v1/doc/ui</a></div>
       <div class="route"><span class="label">Admin:</span><a href="/api/v1/pocket/" target="_blank" rel="noopener">/api/v1/pocket/</a></div>
-    </div>
-  </div>
-
-  <!-- Status -->
-  <div class="panel" id="statusPanel">
-    <h2>Status</h2>
-    <div class="status-row">
-      <span class="item" id="stKv">KV table: …</span>
-      <span class="item" id="stMig">Migrations table: …</span>
-      <span class="item" id="stSync">Config: …</span>
-      <span class="item" id="stCount">Applied: …</span>
-      <span class="item" id="stLast">Last: …</span>
     </div>
     <div id="statusNote"></div>
   </div>
@@ -335,35 +343,37 @@ export function renderMigrateUI(data) {
     </div>
   </div>
 
+  <!-- No config applied yet (post-setup, pre-first-apply) -->
+  <div class="panel hidden" id="notAppliedPanel">
+    <h2>No config applied yet</h2>
+    <p class="hint">Metadata tables are ready but <code>$settings</code> hasn't been written. Edit the config below if needed, click <strong>Generate preview</strong> to see the migrations, then <strong>Apply to D1</strong> to run them.</p>
+  </div>
+
   <!-- Config drift -->
   <div class="panel hidden" id="syncPanel">
     <h2>Config mismatch</h2>
     <p class="hint">Pick the button that matches what you just did:</p>
     <ul class="hint" style="margin:0;padding-left:20px;line-height:1.6">
-      <li><strong>Sync from config.js</strong> — config.js has new changes not yet applied. Loads config.js into the editor, shows the diff, you Apply.</li>
       <li><strong>Show config to paste</strong> — you applied via UI and config.js needs to catch up. Copies the applied config to your clipboard.</li>
+      <li><strong>Sync from config.js</strong> — config.js has new changes not yet applied. Loads config.js into the editor, shows the diff, you Apply.</li>
       <li><strong>Mark config.js as applied</strong> — D1 already matches config.js (you ran mixed SQL manually, restored a backup, etc). Advances <code>$settings</code> without running any SQL.</li>
     </ul>
     <div class="actions">
-      <button id="syncBtn">Sync from config.js (load &amp; preview)</button>
       <button id="showAppliedBtn" class="ghost">Show config to paste into worker.js</button>
+      <button id="syncBtn" class="ghost">Sync from config.js (load &amp; preview)</button>
       <button id="markAppliedBtn" class="ghost">Mark config.js as applied</button>
     </div>
   </div>
 
-  <!-- Config-diff migrations -->
+  <!-- Schema migrations (config-driven) -->
   <div class="panel" id="diffPanel">
-    <h2>Config-diff migrations</h2>
-    <p class="hint">Edit the config. Click Generate preview, review, then Apply.</p>
+    <h2>Schema migrations</h2>
+    <p class="hint">Edit the config. Click Generate preview to see the auto-generated migrations, review, then Apply.</p>
     <label>Running config (edit in place to become the "next" config)</label>
     <div id="configEditor" class="editor"></div>
     <div class="actions">
       <button id="generateBtn">Generate preview</button>
       <button id="resetBtn" class="ghost">Reset</button>
-      <span class="group">
-        <label for="startIndex" style="margin:0">Starting index</label>
-        <input type="number" id="startIndex" min="0" value="0">
-      </span>
       <span class="status-msg" id="diffStatus"></span>
     </div>
     <div id="diffOutput"></div>
@@ -371,12 +381,15 @@ export function renderMigrateUI(data) {
 
   <!-- Custom SQL -->
   <div class="panel" id="customPanel">
-    <h2>Custom SQL migration</h2>
-    <p class="hint">For data migrations, seeds, or one-off fixes. Recorded in the migrations tracking table.</p>
+    <h2>Data-only SQL migration</h2>
+    <p class="hint">For seeds, backfills, one-off fixes. Schema changes (tables, indexes, triggers) belong in <strong>Schema migrations</strong> above.</p>
     <div class="actions">
       <span class="group">
         <label for="customName" style="margin:0">Name</label>
-        <input type="text" id="customName" placeholder="my_data_fix.sql">
+        <span class="name-group">
+          <span class="name-prefix" id="customNamePrefix">00000_</span>
+          <input type="text" id="customName" placeholder="backfill_roles.sql">
+        </span>
       </span>
     </div>
     <label>SQL</label>
@@ -434,21 +447,23 @@ export function renderMigrateUI(data) {
   const diffOutput = $('diffOutput');
   const diffStatus = $('diffStatus');
   const customStatus = $('customStatus');
-  const startIndexInput = $('startIndex');
+  // Next NNNNN_ prefix for the next user migration, refreshed from /status. Server
+  // validates on apply; stale values produce 409 DRIFT.
+  let nextIndex = 10000;
+  const padIdx = (n) => String(n).padStart(5, '0');
 
-  function pretty(obj) { return JSON.stringify(obj, null, 2); }
-  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
-  // Heuristic destructive-op detector — shared by the apply-diff and custom-SQL confirm modals.
-  // Intentionally broad: flags DROP TABLE / COLUMN / INDEX / VIEW / TRIGGER, ALTER ... DROP,
-  // TRUNCATE, and DELETE FROM. The regex is scanned per line so multiline SQL doesn't mask it.
-  function looksDestructive(sql) {
-    return String(sql).split(/\r?\n/).some(line =>
-      /(^|\W)(DROP\s+(TABLE|COLUMN|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE\s+\w+\s+DROP|TRUNCATE|DELETE\s+FROM)/i.test(line)
-    );
-  }
-  function isEmptyOrCommentsOnly(sql) {
-    return String(sql).split(/\r?\n/).every(l => { const t = l.trim(); return !t || t.startsWith('--'); });
-  }
+  const pretty = (obj) => JSON.stringify(obj, null, 2);
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  // Per-line heuristics so multiline SQL can't mask keywords.
+  const matchesAny = (sql, re) => String(sql).split(/\r?\n/).some(line => re.test(line));
+  const looksDestructive = (sql) => matchesAny(sql, /(^|\W)(DROP\s+(TABLE|COLUMN|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE\s+\w+\s+DROP|TRUNCATE|DELETE\s+FROM)/i);
+  const looksSchematic = (sql) => matchesAny(sql, /(^|\W)(CREATE\s+(TABLE|INDEX|TRIGGER|VIEW|VIRTUAL\s+TABLE)|ALTER\s+TABLE|DROP\s+(TABLE|INDEX|TRIGGER|VIEW)|RENAME\s+(TO|COLUMN)|VACUUM)/i);
+  const isEmptyOrCommentsOnly = (sql) =>
+    String(sql).split(/\r?\n/).every(l => { const t = l.trim(); return !t || t.startsWith('--'); });
+  // <details> block shared by every migration preview (setup, auto-apply, edited-apply review, custom SQL confirm).
+  const sqlBlock = (name, sql) =>
+    '<details open><summary>' + esc(name) + '</summary><pre>' + esc(sql) + '</pre></details>';
+  const sqlBlocksFrom = (entries) => entries.map(m => sqlBlock(m.name, m.sql)).join('');
 
   const ICON_COPY = '&#x1F4CB;';
   const ICON_DOWNLOAD = '&#x2B07;';
@@ -461,23 +476,24 @@ export function renderMigrateUI(data) {
   configEditor.setValue(pretty(PREV_CONFIG), -1);
   $('resetBtn').addEventListener('click', () => configEditor.setValue(pretty(PREV_CONFIG), -1));
 
-  $('syncBtn').addEventListener('click', () => {
+  $('syncBtn').addEventListener('click', async () => {
     configEditor.setValue(pretty(IMPORTED_CONFIG), -1);
-    $('generateBtn').click();
+    await runGenerate();
+    diffOutput.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
   // Open the "copy config to paste into worker.js" modal.
-  // Fetches fresh from the server so it's always authoritative (post-apply state).
+  // Fetches fresh from /status so it's always authoritative (post-apply state).
   async function openPasteConfigModal(intro) {
     let cfg;
     try {
-      const res = await fetch('./migrate/applied-config', { credentials: 'same-origin' });
+      const res = await fetch('./migrate/status', { credentials: 'same-origin' });
       const data = await res.json();
-      if (!res.ok || !data.config) {
+      if (!res.ok || !data.applied) {
         alert('Nothing applied yet — no config to copy.');
         return;
       }
-      cfg = data.config;
+      cfg = data.applied;
     } catch (e) {
       alert('Failed to fetch applied config: ' + e.message);
       return;
@@ -493,16 +509,16 @@ export function renderMigrateUI(data) {
   $('showAppliedBtn').addEventListener('click', () => openPasteConfigModal());
 
   $('markAppliedBtn').addEventListener('click', async () => {
-    // Fetch a fresh applied-config snapshot right before submitting so the
-    // server's drift check has a tight window. If a concurrent apply lands
-    // between our status fetch and the server's read, server rejects with 409.
-    let baselineApplied = undefined;
+    // Fetch a fresh $settings_version right before submitting. The server's apply CAS
+    // rejects our batch if another apply advances the counter between this read and
+    // the transaction.
+    let baselineVersion = undefined;
     try {
       const r = await fetch('./migrate/status', { credentials: 'same-origin' });
-      if (r.ok) baselineApplied = (await r.json()).applied ?? null;
+      if (r.ok) baselineVersion = (await r.json()).version ?? null;
     } catch {}
-    if (baselineApplied === undefined) {
-      alert('Could not read current applied state — aborting so we don\'t submit without drift protection. Refresh and try again.');
+    if (baselineVersion === undefined) {
+      alert('Could not read current $settings_version — aborting so we don\'t submit without CAS protection. Refresh and try again.');
       return;
     }
 
@@ -521,14 +537,12 @@ export function renderMigrateUI(data) {
       destructive: false,
       onConfirm: async () => {
         try {
-          const res = await fetch('./migrate/apply-diff', {
+          const res = await fetch('./migrate/apply', {
             method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               config: IMPORTED_CONFIG,
-              startIndex: 0,
-              approvedMigrations: [],
-              isCustom: true,
-              baselineApplied,
+              markAsApplied: true,
+              baselineVersion,
             }),
           });
           const data = await res.json();
@@ -689,34 +703,27 @@ export function renderMigrateUI(data) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const s = await res.json();
 
-      setItem('stKv', s.setup.kv, KV_TABLE + ': ' + (s.setup.kv ? 'ready' : 'missing'));
-      setItem('stMig', s.setup.migrations, MIGRATIONS_TABLE + ': ' + (s.setup.migrations ? 'ready' : 'missing'));
+      setItem('stKv', s.setup.kv, 'Internal KV: ' + (s.setup.kv ? 'Ready' : 'Missing'));
+      setItem('stMig', s.setup.migrations, 'Migrations log: ' + (s.setup.migrations ? 'Ready' : 'Missing'));
 
-      // Three chip states, two of them red:
-      //   in-sync     → green
-      //   not-applied → red "Config: not applied" (fresh DB — user just runs Generate + Apply)
-      //   out-of-sync → red "Config: mismatch"    (applied and worker config disagree)
-      const syncOk = s.configSync === 'in-sync';
-      const syncLabel = {
-        'in-sync':     'Config: in sync',
-        'not-applied': 'Config: not applied',
-        'out-of-sync': 'Config: mismatch',
-      }[s.configSync] || 'Config: ?';
-      setItem('stSync', syncOk, syncLabel);
-
-      $('stCount').textContent = 'Applied: ' + s.appliedCount;
+      $('stCount').textContent = 'Applied migrations: ' + s.appliedCount;
       $('stCount').classList.remove('bad');
-      $('stLast').textContent = 'Last: ' + (s.lastName || '—');
-      $('stLast').classList.remove('bad');
+      // Settings version from $settings_version KV row. Shows "—" when uninitialised (fresh DB).
+      $('stVersion').textContent = 'Settings version: ' + (s.version == null ? '—' : s.version);
+      $('stVersion').classList.remove('bad');
 
-      startIndexInput.value = s.nextIndex || 0;
+      nextIndex = Number.isFinite(s.nextIndex) ? s.nextIndex : 10000;
+      // Keep the visible adornment in both name inputs in sync with the server's next slot.
+      const prefixEl = $('customNamePrefix'); if (prefixEl) prefixEl.textContent = padIdx(nextIndex) + '_';
+      const diffPrefixEl = $('diffCustomNamePrefix'); if (diffPrefixEl) diffPrefixEl.textContent = padIdx(nextIndex) + '_';
 
+      // Panel-toggle state machine — exactly one of {setup, not-applied, mismatch} is
+      // visible at a time. The panel itself is the "what to do next" signal; chips are
+      // pure informational readouts (no red-for-the-sake-of-red).
       const needsSetup = !s.setup.kv || !s.setup.migrations;
       $('statusNote').innerHTML = '';
       $('setupPanel').classList.toggle('hidden', !needsSetup);
-      // Mismatch panel is specifically for the "applied differs from worker config.js" case.
-      // The "not-applied" case just shows the red chip — the user uses the normal
-      // Generate preview → Apply flow, no dedicated panel needed.
+      $('notAppliedPanel').classList.toggle('hidden', needsSetup || s.configSync !== 'not-applied');
       $('syncPanel').classList.toggle('hidden', needsSetup || s.configSync !== 'out-of-sync');
 
       // Generate / apply are meaningless without the metadata tables.
@@ -733,13 +740,29 @@ export function renderMigrateUI(data) {
   }
 
   // ---------- Setup ----------
-  $('setupBtn').addEventListener('click', () => {
-    const setupSql =
-      'CREATE TABLE IF NOT EXISTS "' + KV_TABLE + '" (\n  key TEXT PRIMARY KEY,\n  value TEXT NOT NULL,\n  expiry INTEGER NULL\n);\n\n' +
-      'CREATE TABLE IF NOT EXISTS "' + MIGRATIONS_TABLE + '" (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  name TEXT UNIQUE,\n  sql TEXT NOT NULL,\n  sql_revert TEXT DEFAULT NULL,\n  applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL\n);';
+  // Setup runs: (a) bootstrap CREATE _db_migrations (un-logged — can't record the log's
+  // own creation), and (b) the infra migration entries listed below (logged rows in
+  // _db_migrations). The preview endpoint returns exactly the entries that will be
+  // recorded — same shape as the apply confirm modal so the user sees file-level detail.
+  $('setupBtn').addEventListener('click', async () => {
+    let entries;
+    try {
+      const res = await fetch('./migrate/setup-preview', { credentials: 'same-origin' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+      entries = data.entries || [];
+    } catch (e) {
+      alert('Setup preview failed: ' + e.message);
+      return;
+    }
+    const sqlBlocks = entries.length
+      ? sqlBlocksFrom(entries)
+      : '<p class="hint">No infra migrations to record — metadata tables already in place.</p>';
     showModal({
       title: 'Set up teenybase metadata tables',
-      bodyHtml: '<p class="hint">The following SQL will execute. Both statements are idempotent.</p><pre>' + esc(setupSql) + '</pre>',
+      bodyHtml:
+        '<p class="hint">The <code>' + esc(MIGRATIONS_TABLE) + '</code> table will be bootstrapped un-logged (can\'t record its own creation). The following infra migrations will then be recorded in it and executed. Idempotent — safe to re-run.</p>' +
+        sqlBlocks,
       destructive: false,
       onConfirm: async () => {
         try {
@@ -758,15 +781,17 @@ export function renderMigrateUI(data) {
   // ---------- Diff generate ----------
   let lastDiffPayload = null;
 
-  $('generateBtn').addEventListener('click', async () => {
+  // Extracted so callers (syncBtn) can await the full cycle — generateBtn's click handler
+  // delegates here.
+  async function runGenerate() {
     diffOutput.innerHTML = '';
     diffStatus.textContent = 'Generating…';
 
     let next;
     try { next = JSON.parse(configEditor.getValue()); }
     catch (e) { diffOutput.innerHTML = '<div class="err">Invalid JSON: ' + esc(e.message) + '</div>'; diffStatus.textContent = ''; return; }
-    const startIndex = Math.max(0, parseInt(startIndexInput.value, 10) || 0);
-    lastDiffPayload = { config: next, startIndex };
+    // Server computes nextIndex from _db_migrations; client just sends the config.
+    lastDiffPayload = { config: next };
 
     try {
       const res = await fetch('./migrate/generate', {
@@ -781,7 +806,8 @@ export function renderMigrateUI(data) {
       diffOutput.innerHTML = '<div class="err">Request failed: ' + esc(e.message) + '</div>';
       diffStatus.textContent = '';
     }
-  });
+  }
+  $('generateBtn').addEventListener('click', runGenerate);
 
   function renderDiff(data) {
     const { migrations, changes, extraLogs } = data;
@@ -843,7 +869,16 @@ export function renderMigrateUI(data) {
         sqlFiles +
       '</div>' +
       '<div class="panel"><h2>SQL to apply</h2>' +
-        '<p class="hint">Edit freely. If you change anything, the apply records it as a single custom migration (good for data migrations that must run atomically with schema changes — e.g. ADD COLUMN + UPDATE + DROP COLUMN).</p>' +
+        '<p class="hint">Edit freely. If you change anything, the apply records it as a single custom migration (good for data migrations that must run atomically with schema changes — e.g. ADD COLUMN + UPDATE + DROP COLUMN). The prefix is assigned by the server at apply time; only the suffix is yours to name.</p>' +
+        '<div class="actions" style="margin-bottom:8px">' +
+          '<span class="group">' +
+            '<label for="diffCustomName" style="margin:0">Name (used only if SQL is edited)</label>' +
+            '<span class="name-group">' +
+              '<span class="name-prefix" id="diffCustomNamePrefix">' + padIdx(nextIndex) + '_</span>' +
+              '<input type="text" id="diffCustomName" value="custom.sql">' +
+            '</span>' +
+          '</span>' +
+        '</div>' +
         '<div id="applyEditor" class="editor small"></div>' +
         '<div class="actions">' +
           '<button id="applyDiffBtn">Apply to D1</button>' +
@@ -853,118 +888,174 @@ export function renderMigrateUI(data) {
       '</div>';
 
     // Initialize the apply editor with auto-generated SQL.
+    // Previous Ace instance (if re-generating) is attached to a node that innerHTML just
+    // wiped — destroy it explicitly so its window/document listeners unbind.
+    if (window._applyEditor) { try { window._applyEditor.destroy() } catch {} }
     const applyEditor = ace.edit('applyEditor', { mode: 'ace/mode/sql', theme: 'ace/theme/tomorrow_night', fontSize: 13, showPrintMargin: false, tabSize: 2, useSoftTabs: true, wrap: true });
+    window._applyEditor = applyEditor;
     applyEditor.setValue(autoSql, -1);
 
     $('resetSqlBtn').addEventListener('click', () => applyEditor.setValue(autoSql, -1));
 
+    // Actually send the apply request. \`body\` = {config, customSql?, customName?, markAsApplied?, baselineVersion}.
+    // Caller has already shown any necessary confirmation / diff modals.
+    const sendApply = async (body) => {
+      const btn = $('applyDiffBtn'); if (btn) btn.disabled = true;
+      $('applyDiffStatus').textContent = 'Applying…';
+      try {
+        const res = await fetch('./migrate/apply', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const result = await res.json();
+        if (!res.ok) {
+          const msg = result.code === 'DRIFT'
+            ? result.error
+            : ('Apply failed: ' + (result.error || 'HTTP ' + res.status));
+          const errEl = document.createElement('div');
+          errEl.className = 'err';
+          errEl.textContent = msg;
+          diffOutput.insertBefore(errEl, diffOutput.firstChild);
+          $('applyDiffStatus').textContent = '';
+          if (btn) btn.disabled = false;
+          return;
+        }
+        const appliedNames = (result.applied || []).join(', ');
+        const needsCopy = result.applied?.length && result.configMatchesImported !== true;
+        const summary = result.applied?.length
+          ? 'Applied ' + result.applied.length + ' migration(s): ' + esc(appliedNames) + '.'
+          : 'Marked config as applied (no SQL ran).';
+        const tail = needsCopy ? ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.' : '';
+        // innerHTML replacement detaches the applyEditor DOM node — destroy the Ace
+        // instance so its window/document listeners release instead of leaking.
+        if (window._applyEditor) { try { window._applyEditor.destroy() } catch {} window._applyEditor = null; }
+        diffOutput.innerHTML = '<div class="ok">' + summary + tail + '</div>';
+        await refreshStatus();
+        if (needsCopy) {
+          await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
+        }
+      } catch (e) {
+        const s = $('applyDiffStatus'); if (s) s.textContent = '';
+        const b = $('applyDiffBtn'); if (b) b.disabled = false;
+        alert('Apply failed: ' + e.message);
+      }
+    };
+
     $('applyDiffBtn').addEventListener('click', () => {
       const editorSql = applyEditor.getValue().trim();
-      const isCustom = editorSql !== autoSql.trim();
-      const customName = String(lastDiffPayload.startIndex).padStart(4, '0') + '_custom.sql';
+      const isEdited = editorSql !== autoSql.trim();
+      const baselineVersion = data.version ?? null;
 
-      // If user didn't edit, send the migrations as-is (drift guard checks recompute).
-      // If user edited OR emptied, send as a single custom migration (or empty for mark-applied).
-      const approvedMigrations = !isCustom
-        ? migrations
-        : (editorSql ? [{ name: customName, sql: editorSql }] : []);
+      // Unedited path: server computes auto migrations from the config diff.
+      if (!isEdited) {
+        const destructive = looksDestructive(migrations.map(m => m.sql).join('\n'));
+        showModal({
+          title: 'Apply ' + migrations.length + ' migration' + (migrations.length === 1 ? '' : 's') + ' to D1',
+          bodyHtml:
+            (destructive ? '<div class="destructive">⚠ Destructive operations (DROP / TRUNCATE). Data loss possible.</div>' : '') +
+            '<p class="hint">After running, <code>$settings</code> advances to the edited config.</p>' +
+            sqlBlocksFrom(migrations),
+          destructive,
+          onConfirm: () => sendApply({ config: lastDiffPayload.config, baselineVersion }),
+        });
+        return;
+      }
 
-      const effective = isCustom ? approvedMigrations : migrations;
-      const destructive = looksDestructive(effective.map(m => m.sql).join('\n'));
-      const modalTitle = approvedMigrations.length === 0
-        ? 'Mark config as applied (no SQL will run)'
-        : (isCustom ? 'Apply custom SQL' : 'Apply ' + migrations.length + ' migration' + (migrations.length === 1 ? '' : 's') + ' to D1');
-
-      const sqlBlocks = approvedMigrations.length
-        ? approvedMigrations.map(m => '<details open><summary>' + esc(m.name) + '</summary><pre>' + esc(m.sql) + '</pre></details>').join('')
-        : '<p class="hint">No SQL will run. Only <code>$settings</code> advances to match your edited config. Use when D1 already matches config.js.</p>';
+      // Edited path: show a diff-style comparison modal first so the user confirms they
+      // really meant to replace the auto-generated SQL. Then the usual confirm modal.
+      const suffix = ($('diffCustomName').value || '').trim() || 'custom.sql';
+      const finalSuffix = suffix.endsWith('.sql') ? suffix : suffix + '.sql';
+      const customName = padIdx(nextIndex) + '_' + finalSuffix;
+      const destructive = looksDestructive(editorSql);
 
       showModal({
-        title: modalTitle,
+        title: 'Review your edits vs auto-generated SQL',
         bodyHtml:
-          (destructive ? '<div class="destructive">⚠ Destructive operations (DROP / TRUNCATE). Data loss possible.</div>' : '') +
-          '<p class="hint">After running, <code>$settings</code> advances to the edited config. You\'ll be prompted to copy the updated config into your worker\'s <code>config.js</code>.</p>' +
-          sqlBlocks,
-        destructive,
-        onConfirm: async () => {
-          const btn = $('applyDiffBtn'); if (btn) btn.disabled = true;
-          $('applyDiffStatus').textContent = 'Applying…';
-          try {
-            const res = await fetch('./migrate/apply-diff', {
-              method: 'POST', headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                ...lastDiffPayload,
-                approvedMigrations,
-                isCustom,
-                baselineApplied: data.applied ?? null,
-              }),
-            });
-            const result = await res.json();
-            if (!res.ok) {
-              // Show the error inline above the preview; do NOT wipe the editor —
-              // the user's in-flight SQL edits stay intact for another attempt.
-              const msg = result.code === 'DRIFT'
-                ? result.error
-                : ('Apply failed: ' + (result.error || 'HTTP ' + res.status));
-              const errEl = document.createElement('div');
-              errEl.className = 'err';
-              errEl.textContent = msg;
-              diffOutput.insertBefore(errEl, diffOutput.firstChild);
-              $('applyDiffStatus').textContent = '';
-              if (btn) btn.disabled = false;
-              return;
-            }
-            const appliedNames = (result.applied || []).join(', ');
-            const alreadySynced = result.alreadyInSync === true;
-            // Server flag: does the newly-applied config already equal the worker's
-            // imported config.js (ignoring managed fields)? If so, there's nothing
-            // to paste back — skip the copy-config modal and the "copy config" tail.
-            const needsCopy = result.applied?.length && result.configMatchesImported !== true;
-            const summary = result.applied?.length
-              ? 'Applied ' + result.applied.length + ' migration(s): ' + esc(appliedNames) + '.'
-              : (alreadySynced ? 'Already in sync — nothing to apply.' : 'Marked config as applied (no SQL ran).');
-            const tail = needsCopy ? ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.' : '';
-            diffOutput.innerHTML = '<div class="ok">' + summary + tail + '</div>';
-            await refreshStatus();
-            if (needsCopy) {
-              await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
-            }
-          } catch (e) {
-            const s = $('applyDiffStatus'); if (s) s.textContent = '';
-            const b = $('applyDiffBtn'); if (b) b.disabled = false;
-            alert('Apply failed: ' + e.message);
-          }
+          '<p class="hint">You edited the SQL; it will be stored as one custom migration named <code>' + esc(customName) + '</code>. Review both versions before applying.</p>' +
+          '<details open><summary><span class="name">Auto-generated (what teenybase would produce)</span></summary><pre>' + esc(autoSql) + '</pre></details>' +
+          '<details open><summary><span class="name">Your edited SQL (what will run)</span></summary><pre>' + esc(editorSql) + '</pre></details>',
+        destructive: false,
+        onConfirm: () => {
+          // Second confirm — same destructive treatment the unedited path gets.
+          showModal({
+            title: 'Apply custom SQL as "' + customName + '"',
+            bodyHtml:
+              (destructive ? '<div class="destructive">⚠ Destructive operations (DROP / TRUNCATE). Data loss possible.</div>' : '') +
+              '<p class="hint">After running, <code>$settings</code> advances to the edited config.</p>' +
+              sqlBlock(customName, editorSql),
+            destructive,
+            onConfirm: () => sendApply({
+              config: lastDiffPayload.config,
+              customSql: editorSql,
+              customName,
+              baselineVersion,
+            }),
+          });
         },
       });
     });
   }
 
   // ---------- Custom SQL ----------
-  $('customApplyBtn').addEventListener('click', () => {
-    const rawName = $('customName').value.trim();
+  // User types only the suffix (e.g. \`backfill.sql\`); client prepends the NNNNN_ prefix
+  // from /status.nextIndex so the full name is visible before apply. Server validates the
+  // prefix; if it's stale (another apply landed), the server returns 409 DRIFT and the
+  // user refreshes. Data-only: the config sent = current applied (no content change to
+  // $settings, but apply still bumps version).
+  $('customApplyBtn').addEventListener('click', async () => {
+    const rawSuffix = $('customName').value.trim();
     const rawSql = sqlEditor.getValue().trim();
-    if (!rawName) { alert('Give the migration a name, e.g. my_fix.sql'); return; }
+    if (!rawSuffix) { alert('Give the migration a suffix, e.g. my_fix.sql'); return; }
     if (!rawSql || isEmptyOrCommentsOnly(rawSql)) { alert('SQL body is empty.'); return; }
 
-    const name = rawName.endsWith('.sql') ? rawName : (rawName + '.sql');
+    const suffix = rawSuffix.endsWith('.sql') ? rawSuffix : (rawSuffix + '.sql');
+    const customName = padIdx(nextIndex) + '_' + suffix;
     const destructive = looksDestructive(rawSql);
+    const schematic = looksSchematic(rawSql);
+
+    // Fetch a fresh applied snapshot + current version right before applying. The \`config\`
+    // is the current applied (no content change, just runs SQL + bumps version); the
+    // \`baselineVersion\` is the CAS token the server's apply will check against.
+    let status;
+    try {
+      const r = await fetch('./migrate/status', { credentials: 'same-origin' });
+      if (r.ok) status = await r.json();
+    } catch {}
+    if (!status || !status.applied) {
+      alert('No applied config yet. Run a config-diff migration (Generate preview → Apply) first.');
+      return;
+    }
 
     showModal({
-      title: 'Apply custom SQL as "' + name + '"',
+      title: 'Apply custom SQL as "' + customName + '"',
       bodyHtml:
+        (schematic ? '<div class="warn">⚠ This SQL looks like a schema change (<code>CREATE</code>/<code>ALTER</code>/<code>DROP TABLE</code>, indexes, triggers). Schema changes belong in <strong>Schema migrations</strong>, not here — running it in Data-only means it won\'t be tracked against the config and replay-from-log may break. Cancel and use Schema migrations instead unless you know what you\'re doing.</div>' : '') +
         (destructive ? '<div class="destructive">⚠ Looks destructive (DROP / TRUNCATE / unguarded DELETE). Review carefully.</div>' : '') +
-        '<p class="hint">The SQL below will run inside a transaction, then get recorded in <code>' + esc(MIGRATIONS_TABLE) + '</code> with this name.</p>' +
+        '<p class="hint">The SQL below will run inside a transaction, then get recorded in <code>' + esc(MIGRATIONS_TABLE) + '</code> as <code>' + esc(customName) + '</code>. No change to <code>$settings</code> content.</p>' +
         '<pre>' + esc(rawSql) + '</pre>',
       destructive,
       onConfirm: async () => {
         customStatus.textContent = 'Applying…';
         try {
-          const res = await fetch('./migrate/apply-custom', {
+          const res = await fetch('./migrate/apply', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ name, sql: rawSql }),
+            body: JSON.stringify({
+              config: status.applied,
+              customSql: rawSql,
+              customName,
+              baselineVersion: status.version ?? null,
+            }),
           });
           const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+          if (!res.ok) {
+            // Same inline treatment as the diff panel: DRIFT gets its own banner,
+            // other errors show "Apply failed". refreshStatus so the adornment's
+            // NNNNN_ prefix updates to the new nextIndex before the user retries.
+            const msg = data.code === 'DRIFT' ? data.error : ('Apply failed: ' + (data.error || 'HTTP ' + res.status));
+            customStatus.textContent = msg;
+            await refreshStatus();
+            return;
+          }
           customStatus.textContent = 'Applied: ' + (data.applied || []).join(', ');
           $('customName').value = '';
           sqlEditor.setValue('', -1);
