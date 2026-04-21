@@ -23,7 +23,6 @@ import {
   USER_MIGRATION_START,
   generateMigrations,
   hasIdentitiesExtension,
-  jsonStringify,
   nextUserIndex,
 } from './teenybase_lib_0.0.15.js'
 import { renderMigrateUI } from './migrate_ui.html.js'
@@ -313,9 +312,12 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
         migrations = generateMigrations(next, prev, nextUserIndex(last)).migrations
       }
 
+      // Stamp the version the apply batch will commit so `$settings.version` and
+      // `$settings_version` land in sync. apply enforces this invariant.
+      const nextStamped = {...next, version: (baselineVersion ?? -1) + 1}
       let applied
       try {
-        applied = await helper.apply(migrations, next, baselineVersion)
+        applied = await helper.apply(migrations, nextStamped, baselineVersion)
       } catch (e) {
         // CAS failure surfaces as a "malformed JSON" SQLite error from our json() trick.
         const msg = String(e?.message ?? e)
@@ -327,9 +329,11 @@ export function createMigrateAdmin({ config, user = 'admin', password }) {
         }
         throw e
       }
-      // Client uses this to skip the copy-into-worker.js modal when nothing changed.
-      const configMatchesImported = jsonStringify(next) === jsonStringify(config)
-      return c.json({ applied, configMatchesImported })
+      // Client compares `version` to the `baselineVersion` it sent. Any advance
+      // means D1 is ahead of the bundled config.js and the user needs to paste
+      // the new JSON into their worker — even on data-only migrations where
+      // config content didn't change.
+      return c.json({ applied, version: nextStamped.version })
     } catch (e) {
       return c.json({ error: String(e?.message ?? e) }, 400)
     }

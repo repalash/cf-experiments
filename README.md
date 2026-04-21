@@ -8,14 +8,7 @@ You get:
 
 ## 0. Get the folder
 
-Clone the monorepo:
-
-```bash
-git clone https://github.com/blitzdotdev/teenybase.git
-cd teenybase/packages/cf-ui-sample
-```
-
-…or download this folder's files directly from the GitHub web UI (download each file or use the GitHub "Download ZIP" option and extract).
+Download the folder from GitHub
 
 ## Files in this folder
 

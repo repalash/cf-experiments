@@ -551,10 +551,12 @@ export function renderMigrateUI(data) {
             return;
           }
           await refreshStatus();
-          // Inline confirmation — replaces the older alert(). The mismatch panel
-          // hides itself automatically once status reports in-sync, so the user
-          // gets visual feedback without a blocking dialog.
           $('statusNote').innerHTML = '<div class="ok">Marked as applied. <code>$settings</code> advanced to match <code>config.js</code>.</div>';
+          // Content already matched, but the version stamp did advance — bundle needs
+          // the new number or the worker will warn about version mismatch.
+          if (typeof data.version === 'number' && data.version !== baselineVersion) {
+            await openPasteConfigModal('Version advanced to ' + data.version + '. Paste the JSON below into <code>config.js</code> and redeploy so the bundled <code>settings.version</code> matches D1.');
+          }
         } catch (e) {
           alert('Failed: ' + e.message);
         }
@@ -920,19 +922,21 @@ export function renderMigrateUI(data) {
           if (btn) btn.disabled = false;
           return;
         }
-        const appliedNames = (result.applied || []).join(', ');
-        const needsCopy = result.applied?.length && result.configMatchesImported !== true;
-        const summary = result.applied?.length
-          ? 'Applied ' + result.applied.length + ' migration(s): ' + esc(appliedNames) + '.'
+        const applied = result.applied || [];
+        // Any advance (including data-only + mark-applied) means the bundled
+        // config.js lacks the new version stamp — user must paste + redeploy.
+        const versionAdvanced = typeof result.version === 'number' && result.version !== body.baselineVersion;
+        const summary = applied.length
+          ? 'Applied ' + applied.length + ' migration(s): ' + esc(applied.join(', ')) + '.'
           : 'Marked config as applied (no SQL ran).';
-        const tail = needsCopy ? ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.' : '';
+        const tail = versionAdvanced ? ' Copy the config into <code>config.js</code> and redeploy to keep things in sync.' : '';
         // innerHTML replacement detaches the applyEditor DOM node — destroy the Ace
         // instance so its window/document listeners release instead of leaking.
         if (window._applyEditor) { try { window._applyEditor.destroy() } catch {} window._applyEditor = null; }
         diffOutput.innerHTML = '<div class="ok">' + summary + tail + '</div>';
         await refreshStatus();
-        if (needsCopy) {
-          await openPasteConfigModal('Your D1 schema is now ahead of <code>config.js</code>. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy.');
+        if (versionAdvanced) {
+          await openPasteConfigModal('D1 moved to version ' + result.version + '. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy so its bundle advances too.');
         }
       } catch (e) {
         const s = $('applyDiffStatus'); if (s) s.textContent = '';
@@ -1060,6 +1064,10 @@ export function renderMigrateUI(data) {
           $('customName').value = '';
           sqlEditor.setValue('', -1);
           await refreshStatus();
+          // Data-only apply still bumps $settings_version → bundled config.js is behind.
+          if (typeof data.version === 'number' && data.version !== (status.version ?? null)) {
+            await openPasteConfigModal('D1 moved to version ' + data.version + '. Paste the JSON below into your worker\'s <code>config.js</code> and redeploy so its bundle advances too.');
+          }
         } catch (e) {
           customStatus.textContent = '';
           alert('Apply failed: ' + e.message);
