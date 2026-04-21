@@ -227,6 +227,8 @@ export function renderMigrateUI(data) {
     font-size: var(--fs-xs); font-weight: 600; color: var(--dim);
     text-transform: uppercase; letter-spacing: 0.14em;
   }
+  #migratePanel { gap: 0; }
+  #migratePanel > .step:first-of-type { margin-top: var(--s-4); }
   #migratePanel .step .hint { margin-top: 0; }
 
   /* ---- Diff box ---- */
@@ -442,7 +444,8 @@ export function renderMigrateUI(data) {
   }
   .routes .route { display: flex; gap: var(--s-3); align-items: baseline; line-height: 1.8; }
   .routes .label {
-    color: var(--faint); min-width: 64px;
+    color: var(--faint);
+    width: 84px; flex-shrink: 0;
     font-weight: 500; text-transform: uppercase;
     font-size: var(--fs-xs); letter-spacing: 0.14em;
     font-family: var(--font-mono);
@@ -455,6 +458,24 @@ export function renderMigrateUI(data) {
   .routes .tmpl {
     color: var(--dim); font-family: var(--font-mono);
     font-size: var(--fs-sm); overflow-wrap: anywhere; line-height: 1.7;
+  }
+
+  /* ---- File list (auto-generated migration filenames in step 3) ---- */
+  .file-list {
+    list-style: none; padding: 0;
+    display: flex; flex-direction: column; gap: 2px;
+    margin-top: var(--s-1);
+  }
+  .file-list li {
+    font-family: var(--font-mono); font-size: var(--fs-xs);
+    color: var(--text); line-height: 1.6;
+    padding: 4px 10px 4px 0;
+    display: flex; align-items: baseline; gap: var(--s-2);
+  }
+  .file-list li::before {
+    content: '+'; color: var(--ok);
+    font-family: var(--font-mono); font-size: var(--fs-xs);
+    flex-shrink: 0;
   }
 
   /* ---- Sync panel list — tighter reading rhythm ---- */
@@ -547,6 +568,7 @@ export function renderMigrateUI(data) {
   .ace_editor .ace_cursor { color: var(--accent) !important; }
   .ace_editor .ace_marker-layer .ace_selection { background: rgba(255,140,66,0.15) !important; }
 
+  [hidden] { display: none !important; }
   .hidden { display: none !important; }
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ace-builds@1.32.7/css/ace.min.css">
@@ -656,6 +678,10 @@ export function renderMigrateUI(data) {
       <div class="step-header">
         <span class="step-num">3</span>
         <span class="step-title">Apply</span>
+      </div>
+      <div id="autoFileList" hidden>
+        <label>Files to create</label>
+        <ul class="file-list" id="autoFileListItems"></ul>
       </div>
       <div class="actions">
         <span class="group" id="customNameGroup" hidden>
@@ -1066,8 +1092,13 @@ export function renderMigrateUI(data) {
     n3.classList.toggle('active', step3Active);
     $('applyBtn').disabled = !step3Active;
 
+    // Auto path (unedited auto SQL + schema migrations present): show the file list the
+    // server will generate. Custom path (user edited OR typed data-only SQL): show the name input.
     const isEdited = hasSql && applySql !== autoSql.trim();
+    const autoMigrations = lastDiffData?.migrations || [];
+    const showAutoList = step3Active && !isEdited && autoMigrations.length > 0;
     $('customNameGroup').hidden = !isEdited;
+    $('autoFileList').hidden = !showAutoList;
   }
 
   async function runGenerate() {
@@ -1140,6 +1171,10 @@ export function renderMigrateUI(data) {
         '<div class="diff-box"><h3>Changes</h3>' + createLines + dropLines + alterLines + '</div>';
     }
 
+    // Populate the auto-file-list in step 3. updateStepUI() handles visibility.
+    $('autoFileListItems').innerHTML = (migrations || [])
+      .map(m => '<li>' + esc(m.name) + '</li>').join('');
+
     // Init/reset the apply editor. When there are no schema changes, seed with the
     // data-only placeholder so the editor isn't blank — isEmptyOrCommentsOnly() keeps
     // step 3 disabled until the user writes real SQL.
@@ -1186,6 +1221,7 @@ export function renderMigrateUI(data) {
       if (window._applyEditor) { try { window._applyEditor.destroy() } catch {} window._applyEditor = null; }
       $('sqlReview').classList.add('hidden');
       $('diffOutput').innerHTML = '';
+      $('autoFileListItems').innerHTML = '';
       $('customName').value = '';
       autoSql = ''; step2Active = false; lastDiffData = null;
       await refreshStatus();
