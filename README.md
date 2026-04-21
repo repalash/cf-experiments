@@ -52,12 +52,7 @@ Open the files you downloaded locally and change these values before uploading:
 ### 4. Upload the code
 From the worker's overview, click **Edit code**.
 
-**Primary path:** drag and drop every file from this folder into the left file panel (skip `teenybase_lib_*.js.map`).
-
-**Fallback if drag-drop fails** (Safari, large batches, etc.):
-- Click the `+` next to the file list → "Create new file" → name it exactly (e.g. `config.js`) → paste contents → save.
-- Repeat for every file.
-- For `migrations/`, first create the folder by typing `migrations/10000_create_table_users.sql` in the filename — the editor creates the folder automatically.
+Drag and drop every file from this folder into the left file panel (skip `teenybase_lib_*.js.map` and `migrations` optionally).
 
 ### 5. Deploy
 Click **Save and deploy**.
