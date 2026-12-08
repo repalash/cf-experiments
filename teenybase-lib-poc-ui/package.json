@@ -1,0 +1,15 @@
+{
+  "name": "cf-ui-sample",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Dev shim for local wrangler testing. End users do NOT need this — they upload the .js files directly from the CF dashboard (see README).",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:remote": "wrangler dev --remote",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.63.0"
+  }
+}

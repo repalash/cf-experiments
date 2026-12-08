@@ -1,0 +1,21 @@
+#:schema node_modules/wrangler/config-schema.json
+# Minimal wrangler config for local testing — `npm run dev` runs `wrangler dev`
+# against a local SQLite-backed D1 under .wrangler/state/. Nothing here is
+# required for the CF-dashboard deploy path the README walks through.
+
+name = "cf-ui-sample"
+main = "worker.js"
+compatibility_date = "2026-03-01"
+
+[dev]
+port = 8787
+
+# For `wrangler dev --remote` or `wrangler deploy`, replace database_id with
+# the real ID printed by `wrangler d1 create cf-ui-sample-db`. For local-only
+# dev (the default), wrangler creates a SQLite file under .wrangler/state/
+# keyed by database_name + this placeholder; the placeholder just needs to
+# exist, the value doesn't matter until you go remote.
+[[d1_databases]]
+binding = "TEENY_PRIMARY_DB"
+database_name = "cf-ui-sample-db"
+database_id = "00000000-0000-0000-0000-000000000000"
