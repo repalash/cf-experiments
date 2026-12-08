@@ -3828,10 +3828,10 @@ var nanoid = /^[a-zA-Z0-9_-]{21}$/;
 var duration = /^P(?:(\d+W)|(?!.*W)(?=\d|T\d)(\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+([.,]\d+)?S)?)?)$/;
 var extendedDuration = /^[-+]?P(?!$)(?:(?:[-+]?\d+Y)|(?:[-+]?\d+[.,]\d+Y$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:(?:[-+]?\d+W)|(?:[-+]?\d+[.,]\d+W$))?(?:(?:[-+]?\d+D)|(?:[-+]?\d+[.,]\d+D$))?(?:T(?=[\d+-])(?:(?:[-+]?\d+H)|(?:[-+]?\d+[.,]\d+H$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:[-+]?\d+(?:[.,]\d+)?S)?)??$/;
 var guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
-var uuid = (version2) => {
-  if (!version2)
+var uuid = (version3) => {
+  if (!version3)
     return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
-  return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version2}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
+  return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version3}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
 var uuid4 = /* @__PURE__ */ uuid(4);
 var uuid6 = /* @__PURE__ */ uuid(6);
@@ -14737,8 +14737,8 @@ function hex2(_params) {
   return _stringFormat(ZodCustomStringFormat, "hex", regexes_exports.hex, _params);
 }
 function hash(alg, params) {
-  const enc = params?.enc ?? "hex";
-  const format = `${alg}_${enc}`;
+  const enc2 = params?.enc ?? "hex";
+  const format = `${alg}_${enc2}`;
   const regex = regexes_exports[format];
   if (!regex)
     throw new Error(`Unrecognized hash format: ${format}`);
@@ -15987,10 +15987,10 @@ function fromJSONSchema(schema, params) {
   if (typeof schema === "boolean") {
     return schema ? z.any() : z.never();
   }
-  const version2 = detectVersion(schema, params?.defaultTarget);
+  const version3 = detectVersion(schema, params?.defaultTarget);
   const defs = schema.$defs || schema.definitions || {};
   const ctx = {
-    version: version2,
+    version: version3,
     defs,
     refs: /* @__PURE__ */ new Map(),
     processing: /* @__PURE__ */ new Set(),
@@ -18483,7 +18483,8 @@ var emailTemplateSchema = external_exports.object({
   subject: external_exports.string().optional(),
   variables: external_exports.record(external_exports.string(), external_exports.any()).optional(),
   tags: external_exports.string().optional(),
-  layoutHtml: external_exports.union([external_exports.string(), external_exports.array(external_exports.string())]).optional()
+  layoutHtml: external_exports.union([external_exports.string(), external_exports.array(external_exports.string())]).optional(),
+  layoutText: external_exports.union([external_exports.string(), external_exports.array(external_exports.string())]).optional()
 });
 var tableAuthDataSchema = external_exports.object({
   name: external_exports.literal("auth"),
@@ -19692,7 +19693,9 @@ var OAUTH_PRESETS = {
     tokenUrl: "https://oauth2.googleapis.com/token",
     scopes: ["openid", "email", "profile"],
     mapping: { avatar: "picture" },
-    authorizeParams: { include_granted_scopes: "true" }
+    authorizeParams: { include_granted_scopes: "true" },
+    // Google ID token always carries email_verified: true for OAuth flows; trust as fallback.
+    trustEmailVerified: true
   },
   github: {
     authorizeUrl: "https://github.com/login/oauth/authorize",
@@ -19701,20 +19704,27 @@ var OAUTH_PRESETS = {
     scopes: ["user:email", "read:user"],
     mapping: { avatar: "avatar_url", username: "login" },
     userinfoHeaders: { "User-Agent": "Teenybase" }
+    // GitHub uses a custom exchange handler that filters /user/emails by `verified: true`
+    // and returns verified=true explicitly. trustEmailVerified is only used by the generic
+    // path, which GitHub doesn't take.
   },
   discord: {
     authorizeUrl: "https://discord.com/oauth2/authorize",
     tokenUrl: "https://discord.com/api/oauth2/token",
     userinfoUrl: "https://discord.com/api/oauth2/@me",
     scopes: ["identify", "email"],
-    userinfoField: "user"
+    userinfoField: "user",
+    // Discord's user object has `verified: boolean` (email verification). Map it.
+    mapping: { verified: "verified" }
   },
   linkedin: {
     authorizeUrl: "https://www.linkedin.com/oauth/v2/authorization",
     tokenUrl: "https://www.linkedin.com/oauth/v2/accessToken",
     userinfoUrl: "https://api.linkedin.com/v2/userinfo",
     scopes: ["openid", "email", "profile"],
-    mapping: { avatar: "picture", verified: "email_verified" }
+    mapping: { avatar: "picture", verified: "email_verified" },
+    // LinkedIn requires email verification at account creation; trust as fallback.
+    trustEmailVerified: true
   }
 };
 var SALT_LENGTH = 20;
@@ -19783,6 +19793,9 @@ var TableAuthExtension = class _TableAuthExtension extends TableExtension {
     }
   };
   mapping;
+  /** Resolves the auth extension's JWT secret. Public so callers (e.g. platform
+   * gateways verifying tokens externally) can sign/verify auth JWTs without
+   * going through `_loginWithToken`. */
   jwtSecret;
   async onInsertParse(query) {
     const v = query.values;
@@ -20097,6 +20110,8 @@ var TableAuthExtension = class _TableAuthExtension extends TableExtension {
     }
     if (!userInfo) throw new HTTPException(400, { message: "No user info available" });
     const mapping = { email: "email", name: "name", verified: "email_verified", ...provider.mapping };
+    const rawVerified = mapping.verified ? userInfo[mapping.verified] : void 0;
+    const verified = rawVerified === true || rawVerified === 1 || rawVerified === "true" ? true : rawVerified === false || rawVerified === 0 || rawVerified === "false" ? false : provider.trustEmailVerified === true;
     return {
       provider: provider.name,
       providerId: userInfo.sub ?? userInfo.id ? String(userInfo.sub ?? userInfo.id) : void 0,
@@ -20104,7 +20119,7 @@ var TableAuthExtension = class _TableAuthExtension extends TableExtension {
       name: mapping.name ? userInfo[mapping.name] : void 0,
       avatar: mapping.avatar ? userInfo[mapping.avatar] : void 0,
       username: mapping.username ? userInfo[mapping.username] : void 0,
-      verified: mapping.verified ? userInfo[mapping.verified] ?? true : true,
+      verified,
       rawData: userInfo
     };
   }
@@ -20493,7 +20508,7 @@ var TableAuthExtension = class _TableAuthExtension extends TableExtension {
         TOKEN: token,
         ...this._getEmailVars()
       }
-    }, template.layoutHtml);
+    }, { html: template.layoutHtml, text: template.layoutText });
     const verificationTokenKey = this._kvTokenKey(token);
     const emailVerifyTokenDuration = this.data.emailVerifyTokenDuration || 1 * 60 * 60;
     await this.table.$db.kv.setMultiple({
@@ -20541,7 +20556,7 @@ var TableAuthExtension = class _TableAuthExtension extends TableExtension {
         TOKEN: token,
         ...this._getEmailVars()
       }
-    }, template.layoutHtml);
+    }, { html: template.layoutHtml, text: template.layoutText });
     const resetTokenKey = this._kvTokenKey(token);
     const passwordResetTokenDuration = this.data.passwordResetTokenDuration || 60 * 60;
     await this.table.$db.kv.setMultiple({
@@ -21057,11 +21072,11 @@ var LinearRouter = class {
 // src/worker/util/string.ts
 var maxFileNameLength = 100 - 7;
 function normalizeFileName(name, suffix) {
-  const split = name.split(".");
-  const originalExt = split.length > 1 ? split.pop() : "";
+  const parts = name.split(".");
+  const originalExt = parts.length > 1 ? parts.pop() : "";
   let cleanExt = originalExt.replace(/[^\w\.\*\-_\+\=\#]+/g, "");
   if (!cleanExt) cleanExt = "dat";
-  let cleanName = Snakecase(split.join(".").replace(/[^a-zA-Z0-9_\.]/g, "_"));
+  let cleanName = Snakecase(parts.join(".").replace(/[^a-zA-Z0-9_\.]/g, "_"));
   if (cleanName.length < 3) {
     cleanName += randomString2(5);
   } else if (cleanName.length > maxFileNameLength) {
@@ -21069,22 +21084,23 @@ function normalizeFileName(name, suffix) {
   }
   return `${cleanName}${suffix ?? "_" + randomString2(10)}.${cleanExt}`;
 }
-var snakecaseSplitRegex = "[W_]+";
+var SPLIT_LOWER_UPPER_RE = /([\p{Ll}\d])(\p{Lu})/gu;
+var SPLIT_UPPER_UPPER_RE = /(\p{Lu})([\p{Lu}][\p{Ll}])/gu;
+var DEFAULT_STRIP_REGEXP = /[^\p{L}\d]+/giu;
+var SPLIT_REPLACE_VALUE = "$1\0$2";
+function split(value) {
+  let result = value.trim();
+  result = result.replace(SPLIT_LOWER_UPPER_RE, SPLIT_REPLACE_VALUE).replace(SPLIT_UPPER_UPPER_RE, SPLIT_REPLACE_VALUE);
+  result = result.replace(DEFAULT_STRIP_REGEXP, "\0");
+  let start = 0;
+  let end = result.length;
+  while (result.charAt(start) === "\0") start++;
+  if (start === end) return [];
+  while (result.charAt(end - 1) === "\0") end--;
+  return result.slice(start, end).split(/\0/g);
+}
 function Snakecase(str) {
-  let result = "";
-  const words = str.split(new RegExp(snakecaseSplitRegex, "g"));
-  words.forEach((word) => {
-    if (word == "") return;
-    if (result.length > 0) result += "_";
-    for (let i = 0; i < word.length; i++) {
-      const c = word[i];
-      if (c >= "A" && c <= "Z" && i > 0 && !(word[i - 1] > "A" && word[i - 1] < "Z")) {
-        result += "_";
-      }
-      result += c;
-    }
-  });
-  return result.toLowerCase();
+  return split(str).map((w) => w.toLowerCase()).join("_");
 }
 
 // src/sql/build/d1.ts
@@ -21278,15 +21294,20 @@ var $Table = class {
   allowWildcard;
   // this is allow direct wildcard in select/returning instead of expanding it automatically. todo maybe this should be renamed
   extension(key) {
-    const ext = this.extensions.find((e) => e.name === key);
+    const ext = this.findExtension(key);
     if (!ext) throw new ProcessError("Extension not found", 500);
     return ext;
+  }
+  /** Like {@link extension}, but returns undefined when the extension isn't present
+   * instead of throwing. Use when the extension is optional. */
+  findExtension(key) {
+    return this.extensions.find((e) => e.name === key);
   }
   get name() {
     return this.data.name;
   }
   // setup db etc
-  async setup(version2) {
+  async setup(version3) {
     return this;
   }
   // todo why is initialize required?
@@ -22148,13 +22169,14 @@ var MailgunHelper = class {
     else if (bindings.MAILGUN_API_URL) throw new HTTPException(400, { message: "Invalid mailgun configuration - MAILGUN_API_URL must start with https://" });
     if (!this.bindings.MAILGUN_API_SERVER) throw new HTTPException(400, { message: "Invalid mailgun configuration - missing MAILGUN_API_SERVER or MAILGUN_API_KEY" });
   }
-  async sendEmail({ from, to, subject, html: html2, tags }) {
+  async sendEmail({ from, to, subject, html: html2, text, tags }) {
     checkBlocklist(to, this.bindings.EMAIL_BLOCKLIST);
     const form = new FormData();
     form.append("from", from);
     form.append("to", to);
     form.append("subject", subject);
     form.append("html", html2);
+    if (text) form.append("text", text);
     tags.forEach((tag) => form.append("o:tag", tag));
     const _key = this.bindings.MAILGUN_API_KEY;
     const key = typeof _key === "string" || !_key ? _key : await _key();
@@ -22305,9 +22327,9 @@ async function verify2({ signingKey, timestamp, token, signature }) {
 function replaceTemplateVariables(html2, variables, times = 1) {
   if (!html2 || !times) return html2;
   let res = html2.replace(/\{\{(.*?)}}/g, (match2, p1) => {
-    const split = p1.split("|");
-    const key = split[0]?.trim() || "";
-    const def = split.slice(1).join("|").trim() || "";
+    const split2 = p1.split("|");
+    const key = split2[0]?.trim() || "";
+    const def = split2.slice(1).join("|").trim() || "";
     return (variables[key] || def) + "";
   });
   if (times > 1 && res.search(/\{\{(.*?)}}/)) res = replaceTemplateVariables(res, variables, times - 1);
@@ -22743,6 +22765,33 @@ var actionTextTemplate = `
     </tr>
 </table>
 `;
+
+// src/worker/email/templates/base-layout-1.text.ts
+var baseLayout1Text = `{{company_name}}
+{{company_url}}
+
+{{EMAIL_CONTENT}}
+
+\u2014
+Problems or questions? {{support_email}}
+{{company_name}} \u2022 {{company_address}}
+\xA9 {{company_copyright | Copyright}}
+`;
+
+// src/worker/email/templates/message-layout-1.text.ts
+var messageLayout1Text = `{{message_title}}
+
+{{message_description}}
+
+{{EMAIL_CONTENT}}
+
+{{message_footer}}`;
+
+// src/worker/email/templates/action-link.text.ts
+var actionLinkTextTemplate = `{{action_text | Click here}}: {{action_link}}`;
+
+// src/worker/email/templates/action-text.text.ts
+var actionTextTextTemplate = `{{action_text}}`;
 
 // node_modules/@asteasolutions/zod-to-openapi/dist/index.mjs
 function __rest(s, e) {
@@ -24206,10 +24255,11 @@ var ResendHelper = class {
       throw new Error("Invalid Resend configuration - missing RESEND_API_KEY");
     }
   }
-  async sendEmail({ from, to, subject, html: html2, tags }) {
+  async sendEmail({ from, to, subject, html: html2, text, tags }) {
     to = Array.isArray(to) ? to : [to];
     to.forEach((recipient) => checkBlocklist(recipient, this.bindings.EMAIL_BLOCKLIST));
     const payload = { from, to, subject, html: html2 };
+    if (text) payload.text = text;
     if (tags) payload.tags = tags;
     const _key = this.bindings.RESEND_API_KEY;
     const key = typeof _key === "string" || !_key ? _key : await _key();
@@ -24378,47 +24428,117 @@ async function verify3({ headers, body, secret }) {
   return b64encoded === svixSignature;
 }
 
+// src/worker/email/cloudflare.ts
+function parseFromAddress(from) {
+  const m = from.match(/^\s*(.+?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
+  if (m) return { name: m[1], email: m[2] };
+  const bare = from.trim();
+  if (!bare.includes("@")) {
+    throw new HTTPException(400, { message: `Invalid from address: ${from}` });
+  }
+  return { email: bare };
+}
+var CloudflareEmailHelper = class {
+  bindings;
+  constructor(bindings) {
+    this.bindings = bindings;
+  }
+  async sendEmail({ from, to, subject, html: html2, text }) {
+    checkBlocklist(to, this.bindings.EMAIL_BLOCKLIST);
+    const binding = this.bindings.binding();
+    if (!binding || typeof binding.send !== "function") {
+      throw new HTTPException(500, {
+        message: `Cloudflare Email binding '${this.bindings.bindingName}' not found on env. Add \`"send_email": [{ "name": "${this.bindings.bindingName}" }]\` to wrangler.jsonc and onboard the sending domain with \`npx wrangler email sending enable <yourdomain>\`.`
+      });
+    }
+    const fromParsed = parseFromAddress(from);
+    try {
+      return await binding.send({
+        to,
+        from: fromParsed,
+        subject,
+        html: html2,
+        ...text ? { text } : {}
+      });
+    } catch (e) {
+      const msg = e?.message || String(e);
+      console.error("Failed to send email via Cloudflare", msg);
+      if (this.bindings.DISCORD_CF_EMAIL_NOTIFY_WEBHOOK) {
+        await discordNotify(
+          this.bindings.DISCORD_CF_EMAIL_NOTIFY_WEBHOOK,
+          `Failed to send email to \`${to}\` via Cloudflare Email Service
+\`\`\`${msg}\`\`\``
+        );
+      }
+      throw new HTTPException(500, { message: "Failed to send email" });
+    }
+  }
+  // Cloudflare Email Service has no inbound webhook for the send_email binding.
+  // Bounce/delivery telemetry would arrive via Email Routing (separate feature).
+  getRoutes(_c) {
+    return [];
+  }
+};
+
 // src/worker/email/send-email.ts
 function buildEmailTemplate(templates) {
   return templates.reduce((acc, t) => acc.replace("{{EMAIL_CONTENT}}", t), "{{EMAIL_CONTENT}}");
 }
 var EmailSendClient = class {
-  constructor(db, props, mg, rd, mock = false) {
+  constructor(db, props, mg, rd, cf, mock = false) {
     this.db = db;
     this.props = props;
     this.mg = mg ? new MailgunHelper(mg) : null;
     this.rd = rd ? new ResendHelper(rd) : null;
+    this.cf = cf ? new CloudflareEmailHelper(cf) : null;
     this.mock = mock;
     this.mg && this.routes.push(...this.mg.getRoutes(this.db.c));
     this.rd && this.routes.push(...this.rd.getRoutes(this.db.c));
   }
   mg;
   rd;
+  cf;
   mock;
   routes = [];
   templates = {
-    actionLink: [baseLayout1, messageLayout1, actionLinkTemplate],
-    actionText: [baseLayout1, messageLayout1, actionTextTemplate]
+    actionLink: {
+      html: [baseLayout1, messageLayout1, actionLinkTemplate],
+      text: [baseLayout1Text, messageLayout1Text, actionLinkTextTemplate]
+    },
+    actionText: {
+      html: [baseLayout1, messageLayout1, actionTextTemplate],
+      text: [baseLayout1Text, messageLayout1Text, actionTextTextTemplate]
+    }
   };
-  resolveTemplates(layoutHtml, defaultTemplates) {
-    if (!layoutHtml) return defaultTemplates;
-    if (Array.isArray(layoutHtml)) return layoutHtml;
-    if (/^\s*(<html|<!doctype)/i.test(layoutHtml)) return [layoutHtml];
-    return [baseLayout1, messageLayout1, layoutHtml];
+  resolveTemplates(layout, defaults, kind) {
+    if (!layout) return defaults;
+    if (Array.isArray(layout)) return layout;
+    if (kind === "html" && /^\s*(<html|<!doctype)/i.test(layout)) return [layout];
+    if (kind === "text" && layout.includes("{{EMAIL_CONTENT}}")) return [layout];
+    return kind === "html" ? [baseLayout1, messageLayout1, layout] : [baseLayout1Text, messageLayout1Text, layout];
   }
-  sendActionLink(prop, layoutHtml) {
+  splitLayout(layout) {
+    if (!layout) return { html: void 0, text: void 0 };
+    if (typeof layout === "string" || Array.isArray(layout)) return { html: layout, text: void 0 };
+    return { html: layout.html, text: layout.text };
+  }
+  sendActionLink(prop, layout) {
     if (!prop.variables.action_link) throw new Error("action_link is required");
     if (!prop.variables.action_text) prop.variables.action_text = "Click here";
+    const { html: layoutHtml, text: layoutText } = this.splitLayout(layout);
     return this.sendEmail({
-      html: buildEmailTemplate(this.resolveTemplates(layoutHtml, this.templates.actionLink)),
+      html: buildEmailTemplate(this.resolveTemplates(layoutHtml, this.templates.actionLink.html, "html")),
+      text: buildEmailTemplate(this.resolveTemplates(layoutText, this.templates.actionLink.text, "text")),
       ...prop,
       tags: ["action-link", ...prop.tags || []]
     });
   }
-  sendActionText(prop, layoutHtml) {
+  sendActionText(prop, layout) {
     if (!prop.variables.action_text) throw new Error("action_text is required");
+    const { html: layoutHtml, text: layoutText } = this.splitLayout(layout);
     return this.sendEmail({
-      html: buildEmailTemplate(this.resolveTemplates(layoutHtml, this.templates.actionText)),
+      html: buildEmailTemplate(this.resolveTemplates(layoutHtml, this.templates.actionText.html, "html")),
+      text: buildEmailTemplate(this.resolveTemplates(layoutText, this.templates.actionText.text, "text")),
       ...prop,
       tags: ["action-text", ...prop.tags || []]
     });
@@ -24437,6 +24557,7 @@ var EmailSendClient = class {
     if (!props.subject) throw new Error("html is required");
     if (props.variables) {
       props.html = replaceTemplateVariables(props.html, props.variables, 3);
+      if (props.text) props.text = replaceTemplateVariables(props.text, props.variables, 3);
       props.subject = replaceTemplateVariables(props.subject, props.variables, 2);
       delete props.variables;
     }
@@ -24445,12 +24566,13 @@ var EmailSendClient = class {
     if (!props.from) throw new Error("from is required");
     if (this.mock || props.to.match(/^e2e-.*@teenybase\.work$/)) {
       console.log(`[MockEmail] to=${props.to} subject="${props.subject}"`);
-      this.db.c.header("X-Mock-Email", JSON.stringify({ to: props.to, subject: props.subject, html: props.html }), { append: true });
+      this.db.c.header("X-Mock-Email", JSON.stringify({ to: props.to, subject: props.subject, html: props.html, text: props.text }), { append: true });
       return;
     } else if (this.mg) {
       return this.mg.sendEmail({
         from: props.from,
         html: props.html,
+        text: props.text,
         subject: props.subject,
         tags: props.tags || [],
         to: props.to
@@ -24459,8 +24581,18 @@ var EmailSendClient = class {
       return this.rd.sendEmail({
         from: props.from,
         html: props.html,
+        text: props.text,
         subject: props.subject,
         tags: props.tags.map((t) => ({ name: t, value: "true" })) || [],
+        to: props.to
+      });
+    } else if (this.cf) {
+      return this.cf.sendEmail({
+        from: props.from,
+        html: props.html,
+        text: props.text,
+        subject: props.subject,
+        tags: props.tags || [],
         to: props.to
       });
     } else
@@ -24479,8 +24611,8 @@ var InternalKV = class {
   // Pure entry-build: single source of truth for the name/sql/revert triple.
   // setup() runs + returns it; preview endpoints can call this without side effects.
   // Fixed 00000 prefix reserves an infra slot distinct from user migrations (≥ 10000).
-  previewEntry(version2) {
-    if (version2 < 0) return null;
+  previewEntry(version3) {
+    if (version3 < 0) return null;
     const sql2 = `CREATE TABLE IF NOT EXISTS ${this.tn} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expiry INTEGER NULL)`;
     return {
       name: "00000_create_internal_kv.sql",
@@ -24488,8 +24620,8 @@ var InternalKV = class {
       sql_revert: `DROP TABLE IF EXISTS ${this.tn}`
     };
   }
-  async setup(version2) {
-    const entry = this.previewEntry(version2);
+  async setup(version3) {
+    const entry = this.previewEntry(version3);
     if (!entry) return null;
     await this.db.rawSQL({ q: entry.sql, v: [] }).run();
     return entry;
@@ -24587,8 +24719,8 @@ var InternalIdentities = class {
   }
   // Pure entry-build: setup() calls this and runs the SQL; preview endpoints call
   // it alone. Fixed 00001 prefix — infra slot, below user migrations (≥ 10000).
-  previewEntry(version2) {
-    if (version2 < 0) return null;
+  previewEntry(version3) {
+    if (version3 < 0) return null;
     const sql2 = `CREATE TABLE IF NOT EXISTS "${this.tableName}" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider TEXT NOT NULL, provider_id TEXT, identity_data TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, provider))`;
     return {
       name: "00001_create_auth_identities.sql",
@@ -24596,8 +24728,8 @@ var InternalIdentities = class {
       sql_revert: `DROP TABLE IF EXISTS "${this.tableName}"`
     };
   }
-  async setup(version2) {
-    const entry = this.previewEntry(version2);
+  async setup(version3) {
+    const entry = this.previewEntry(version3);
     if (!entry) return null;
     await this.db.rawSQL({ q: entry.sql, v: [] }).run();
     return entry;
@@ -24640,11 +24772,11 @@ function splitSqlQuery(sql2) {
   if (!mayContainMultipleStatements(trimmedSql)) {
     return [trimmedSql];
   }
-  const split = splitSqlIntoStatements(trimmedSql);
-  if (split.length === 0) {
+  const split2 = splitSqlIntoStatements(trimmedSql);
+  if (split2.length === 0) {
     return [trimmedSql];
   } else {
-    return split;
+    return split2;
   }
 }
 function splitSqlIntoStatements(sql2) {
@@ -24839,6 +24971,93 @@ var tableDataSchema = external_exports.object({
       ctx.addIssue({ code: "custom", message: `Table ${data.name} - autoSetUid requires an id field with 'usage' = 'record_uid' and 'type' = 'text'.`, path: ["autoSetUid"] });
     }
   }
+  const authExtensionIndexes = data.extensions.map((e, i) => e.name === "auth" ? i : -1).filter((i) => i >= 0);
+  if (authExtensionIndexes.length) {
+    if (authExtensionIndexes.length > 1) {
+      ctx.addIssue({ code: "custom", message: `Table ${data.name} - only one auth extension is supported`, path: ["extensions"] });
+    }
+    const fieldsByUsage = /* @__PURE__ */ new Map();
+    data.fields.forEach((field, index) => {
+      if (!field.usage) return;
+      const existing = fieldsByUsage.get(field.usage) ?? [];
+      existing.push({ name: field.name, index });
+      fieldsByUsage.set(field.usage, existing);
+    });
+    const singleUseUsages = [
+      "record_uid" /* record_uid */,
+      "record_created" /* record_created */,
+      "record_updated" /* record_updated */,
+      "auth_username" /* auth_username */,
+      "auth_email" /* auth_email */,
+      "auth_email_verified" /* auth_email_verified */,
+      "auth_password" /* auth_password */,
+      "auth_password_salt" /* auth_password_salt */,
+      "auth_name" /* auth_name */,
+      "auth_avatar" /* auth_avatar */,
+      "auth_metadata" /* auth_metadata */
+    ];
+    for (const usage of singleUseUsages) {
+      const fields2 = fieldsByUsage.get(usage) ?? [];
+      if (fields2.length > 1) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Table ${data.name} - usage '${usage}' must be assigned to only one field; found ${fields2.map((f) => f.name).join(", ")}`,
+          path: ["fields", fields2[1].index, "usage"]
+        });
+      }
+    }
+    const authExtensionPath = ["extensions", authExtensionIndexes[0]];
+    const requireUsage = (usage) => {
+      if (!fieldsByUsage.get(usage)?.length) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Table ${data.name} auth extension requires a field with usage '${usage}'`,
+          path: authExtensionPath
+        });
+      }
+    };
+    requireUsage("record_uid" /* record_uid */);
+    requireUsage("auth_username" /* auth_username */);
+    requireUsage("auth_email" /* auth_email */);
+    requireUsage("auth_password" /* auth_password */);
+    if (!data.autoSetUid) {
+      ctx.addIssue({
+        code: "custom",
+        message: `Table ${data.name} auth extension requires autoSetUid: true so password and OAuth sign-up can create user ids`,
+        path: ["autoSetUid"]
+      });
+    }
+    const authPopulatedUsages = /* @__PURE__ */ new Set([
+      "record_uid" /* record_uid */,
+      "auth_username" /* auth_username */,
+      "auth_email" /* auth_email */,
+      "auth_email_verified" /* auth_email_verified */,
+      "auth_password" /* auth_password */,
+      "auth_password_salt" /* auth_password_salt */,
+      "auth_name" /* auth_name */
+    ]);
+    data.fields.forEach((field, index) => {
+      if (!field.notNull || field.primary || field.default !== void 0) return;
+      if (field.usage && authPopulatedUsages.has(field.usage)) return;
+      ctx.addIssue({
+        code: "custom",
+        message: `Table ${data.name} auth extension cannot auto-populate NOT NULL field '${field.name}'. Add a default, make it nullable, or assign a supported auth usage.`,
+        path: ["fields", index, "notNull"]
+      });
+    });
+    const username = (fieldsByUsage.get("auth_username" /* auth_username */) ?? [])[0];
+    const email3 = (fieldsByUsage.get("auth_email" /* auth_email */) ?? [])[0];
+    const password = (fieldsByUsage.get("auth_password" /* auth_password */) ?? [])[0];
+    if (username && !data.fields[username.index].unique) {
+      ctx.addIssue({ code: "custom", message: `Table ${data.name} auth username field '${username.name}' should be unique`, path: ["fields", username.index, "unique"] });
+    }
+    if (email3 && !data.fields[email3.index].unique) {
+      ctx.addIssue({ code: "custom", message: `Table ${data.name} auth email field '${email3.name}' should be unique`, path: ["fields", email3.index, "unique"] });
+    }
+    if (password && !data.fields[password.index].noSelect) {
+      ctx.addIssue({ code: "custom", message: `Table ${data.name} auth password field '${password.name}' must set noSelect: true`, path: ["fields", password.index, "noSelect"] });
+    }
+  }
   if (data.fullTextSearch) {
     if (!data.fullTextSearch.fields.length) {
       ctx.addIssue({ code: "custom", message: `Table ${data.name} - Full text search fields must be set`, path: ["fullTextSearch", "fields"] });
@@ -24898,6 +25117,13 @@ var resendBindingsSchema = external_exports.object({
   EMAIL_BLOCKLIST: external_exports.string().optional()
 });
 
+// src/types/zod/cloudflareEmailBindingsSchema.ts
+var cloudflareEmailBindingsSchema = external_exports.object({
+  binding: external_exports.string().optional(),
+  DISCORD_CF_EMAIL_NOTIFY_WEBHOOK: external_exports.string().optional(),
+  EMAIL_BLOCKLIST: external_exports.string().optional()
+});
+
 // src/types/zod/jwtSchemas.ts
 var jwkSchema = external_exports.object({
   kty: external_exports.string(),
@@ -24948,6 +25174,7 @@ var authProviderSchema = external_exports.object({
   userinfoHeaders: external_exports.record(external_exports.string(), external_exports.string()).optional(),
   userinfoField: external_exports.string().optional(),
   mapping: oauthMappingSchema,
+  trustEmailVerified: external_exports.boolean().optional(),
   // JWT/Bearer verification fields
   secret: external_exports.union([external_exports.string(), jwkSchema]).optional(),
   jwksUrl: external_exports.url().optional(),
@@ -24969,12 +25196,51 @@ var authProviderSchema = external_exports.object({
 });
 
 // src/types/zod/databaseSettingsSchema.ts
+var databaseConfigSchema = external_exports.object({
+  type: external_exports.string().min(1),
+  binding: external_exports.string().min(1).optional(),
+  url: external_exports.string().min(1).optional(),
+  authToken: external_exports.string().optional(),
+  cloudflare: external_exports.object({
+    accountId: external_exports.string().optional(),
+    databaseId: external_exports.string().optional(),
+    apiToken: external_exports.string().optional()
+  }).optional()
+}).passthrough().superRefine((data, ctx) => {
+  switch (data.type) {
+    case "d1-binding":
+      if (!data.binding) ctx.addIssue({
+        code: "custom",
+        path: ["binding"],
+        message: 'binding is required when type="d1-binding"'
+      });
+      break;
+    case "libsql":
+    case "d1-http":
+      if (!data.url) ctx.addIssue({
+        code: "custom",
+        path: ["url"],
+        message: `url is required when type="${data.type}"`
+      });
+      break;
+    case "d1-rest":
+      for (const f of ["accountId", "databaseId", "apiToken"]) {
+        if (!data.cloudflare?.[f]) ctx.addIssue({
+          code: "custom",
+          path: ["cloudflare", f],
+          message: `cloudflare.${f} is required when type="d1-rest"`
+        });
+      }
+      break;
+  }
+});
 var databaseSettingsSchema = external_exports.object({
   tables: external_exports.array(tableDataSchema),
   jwtSecret: external_exports.string(),
   jwtIssuer: external_exports.string().optional(),
   jwtAlgorithm: external_exports.string().optional(),
   jwtAllowedIssuers: external_exports.array(allowedIssuerSchema).optional(),
+  version: external_exports.number().optional(),
   appName: external_exports.string().optional(),
   appUrl: external_exports.string(),
   actions: external_exports.array(zSQLAction).optional(),
@@ -24984,6 +25250,7 @@ var databaseSettingsSchema = external_exports.object({
     tags: external_exports.array(external_exports.string()).optional(),
     mailgun: mailgunBindingsSchema.optional(),
     resend: resendBindingsSchema.optional(),
+    cloudflare: cloudflareEmailBindingsSchema.optional(),
     mock: external_exports.boolean().optional()
   }).optional(),
   authCookie: external_exports.object({
@@ -24997,6 +25264,7 @@ var databaseSettingsSchema = external_exports.object({
   }).optional(),
   authProviders: external_exports.array(authProviderSchema).optional(),
   allowedRedirectUrls: external_exports.array(external_exports.string()).optional(),
+  database: databaseConfigSchema.optional(),
   _kvTableName: external_exports.string().startsWith("_", { message: "Internal table name must start with _ (underscore)" }).optional(),
   disableTablesEdit: external_exports.boolean().optional()
 }).superRefine((data, ctx) => {
@@ -25037,9 +25305,9 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
     this.tableName = tableName;
   }
   static DEFAULT_TABLE_NAME = "_db_migrations";
-  async setup(version2) {
+  async setup(version3) {
     if (!this.db.auth.superadmin) throw new HTTPException(403, { message: "Forbidden" });
-    if (version2 >= 0) {
+    if (version3 >= 0) {
       const sql2 = `
             CREATE TABLE IF NOT EXISTS "${this.tableName}" (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -25061,7 +25329,7 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
       this.kv.getQuery("$settings_version")
     ]).run() ?? [[], []];
     let settings;
-    let version2 = null;
+    let version3 = null;
     const sv = res[0]?.[0]?.value;
     if (sv) {
       try {
@@ -25072,9 +25340,9 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
     const vv = res[1]?.[0]?.value;
     if (vv) {
       const n = parseInt(vv, 10);
-      if (Number.isFinite(n)) version2 = n;
+      if (Number.isFinite(n)) version3 = n;
     }
-    return { settings, version: version2 };
+    return { settings, version: version3 };
   }
   async list() {
     if (!this.db.auth.superadmin) throw new HTTPException(403, { message: "Forbidden" });
@@ -25094,7 +25362,6 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
       let last1 = last.find((r) => r.name === m.name);
       if (last1) {
         if (last1.sql !== m.sql) throw new Error(`Migration ${m.name} already applied but sql mismatch`);
-        if ((last1.sql_revert || null) !== (m.sql_revert || null)) throw new Error(`Migration ${m.name} already applied but sql_revert mismatch`);
         return void 0;
       }
       if (names.includes(m.name)) throw new Error(`Duplicate migration name ${m.name}`);
@@ -25111,7 +25378,10 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
     }).filter((q) => !!q);
     if (settings) {
       if (lastVersion === void 0) throw new Error("apply: lastVersion is required when settings is provided (pass null for fresh DB)");
-      const nextVersion = (lastVersion ?? -1) + 1;
+      const expectedVersion = (lastVersion ?? -1) + 1;
+      if (settings.version !== expectedVersion) {
+        throw new Error(`apply: settings.version must be ${expectedVersion} (= lastVersion + 1) but got ${settings.version}`);
+      }
       const settings1 = JSON.stringify(settings);
       prepared.splice(
         0,
@@ -25120,7 +25390,7 @@ var MigrationHelperRaw = class _MigrationHelperRaw {
         this.kv.setQuery("$settings", settings1)
       );
       prepared.push(this.kv.setQuery("$settings_" + Date.now(), settings1));
-      prepared.push(this.kv.setQuery("$settings_version", String(nextVersion)));
+      prepared.push(this.kv.setQuery("$settings_version", String(settings.version)));
     }
     if (!prepared.length) return [];
     try {
@@ -25140,8 +25410,8 @@ var MigrationHelper = class extends MigrationHelperRaw {
     method: "get",
     handler: async () => {
       const migrations = await this.list();
-      const { settings, version: version2 } = await this.dbSettings();
-      return { migrations, settings: settings || this.db.settings, version: version2 };
+      const { settings, version: version3 } = await this.dbSettings();
+      return { migrations, settings: settings || this.db.settings, version: version3 };
     },
     zod: () => ({
       description: "List all migrations",
@@ -25165,7 +25435,9 @@ var MigrationHelper = class extends MigrationHelperRaw {
     path: "/migrations",
     method: "post",
     handler: async (data) => {
-      const applied = await this.apply(data.migrations, data.settings, data.lastVersion ?? null);
+      const lastVersion = data.lastVersion ?? null;
+      const settings = { ...data.settings, version: (lastVersion ?? -1) + 1 };
+      const applied = await this.apply(data.migrations, settings, lastVersion);
       if (!applied) throw new HTTPException(500, { message: "Unable to apply migrations" });
       return { applied };
     },
@@ -25594,7 +25866,7 @@ var $DatabaseRawImpl = class extends EventTarget {
   // TODO: Remove D1Database acceptance once multiple adapters exist (for tree-shaking)
   constructor(adapter) {
     super();
-    this.adapter = "prepare" in adapter ? new D1Adapter(adapter) : adapter;
+    this.adapter = "run" in adapter && "runBatch" in adapter ? adapter : "prepare" in adapter ? new D1Adapter(adapter) : adapter;
   }
   auth = {
     jwt: {},
@@ -25782,6 +26054,50 @@ var $DatabaseRawImpl = class extends EventTarget {
   }
 };
 
+// src/worker/storage/DefaultDatabaseAdapter.ts
+var DefaultDatabaseAdapter = class {
+  constructor(config2, env) {
+    this.config = config2;
+    this.env = env;
+  }
+  delegates = /* @__PURE__ */ new Map();
+  resolved;
+  /** Supply the StorageAdapter for a given `type`. Intended to be called from
+   *  an `*Extension.init()` when its type matches `settings.database.type`.
+   *  Late registrations (after the first query resolves the adapter) are ignored. */
+  registerDelegate(type, adapter) {
+    this.delegates.set(type, adapter);
+  }
+  async run(q, v) {
+    return (await this.resolve()).run(q, v);
+  }
+  async runBatch(queries) {
+    return (await this.resolve()).runBatch(queries);
+  }
+  async resolve() {
+    if (this.resolved) return this.resolved;
+    const type = this.config?.type ?? "d1-binding";
+    if (type === "d1-binding") {
+      const bindingName = this.config?.binding ?? "PRIMARY_DB";
+      const binding = this.env[bindingName];
+      if (!binding) {
+        throw new Error(
+          `DefaultDatabaseAdapter: D1 binding "${bindingName}" not found in env. Check your wrangler.toml d1_databases block and settings.database.binding.`
+        );
+      }
+      return this.resolved = new D1Adapter(binding);
+    }
+    const d = this.delegates.get(type);
+    if (!d) {
+      const capitalized = type.split(/[-_]/).map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join("");
+      throw new Error(
+        `DefaultDatabaseAdapter: no adapter registered for database.type="${type}". Import and register the matching extension \u2014 e.g. await db.registerExtension(new ${capitalized}Extension(db))`
+      );
+    }
+    return this.resolved = d;
+  }
+};
+
 // src/worker/$Database.ts
 var $Database = class extends $DatabaseRawImpl {
   tables = {};
@@ -25799,7 +26115,12 @@ var $Database = class extends $DatabaseRawImpl {
   adminJwtSecret;
   // TODO: Remove D1Database acceptance once multiple adapters exist (for tree-shaking)
   constructor(c, settings, adapter, storage) {
-    super(adapter);
+    super(adapter ?? new DefaultDatabaseAdapter(
+      // `settings` is validated below inside this constructor; until then, extract
+      // database config in a best-effort way — the same parse happens on the next line.
+      typeof settings === "object" && settings && "database" in settings ? settings.database : void 0,
+      c.env
+    ));
     this.c = c;
     if (c.env.IS_VITEST) {
       const h = c.req.header("$DB_TEST_DATABASE_SETTINGS");
@@ -25811,9 +26132,15 @@ var $Database = class extends $DatabaseRawImpl {
     this.identities = hasIdentitiesExtension(this.settings) ? new InternalIdentities(this) : null;
     this.extensions.push(new MigrationHelper(this, this.kv, void 0));
     this.secretResolver = new SecretResolver(() => c.env, SecretResolver.DEFAULT_KEY_ENV);
+    const sv = c.req.header("DDB_SETTINGS_VERSION");
+    if (sv && parseInt(sv) !== this.settings.version) {
+      throw new HTTPException(500, { message: "DDB_SETTINGS_VERSION_MISMATCH" });
+    }
     c.set("settings", this.settings);
     if (this.c.get("auth")) this.auth = this.c.get("auth");
     else c.set("auth", this.auth);
+    const cfEmailConfig = this.settings.email?.cloudflare;
+    const cfEmailBindingName = cfEmailConfig?.binding || "EMAIL";
     this.email = this.settings.email ? new EmailSendClient(this, {
       from: this.settings.email.from || void 0,
       variables: this.settings.email.variables,
@@ -25826,10 +26153,27 @@ var $Database = class extends $DatabaseRawImpl {
       ...this.settings.email.resend,
       RESEND_API_KEY: this.secretResolver.resolver(this.settings.email?.resend?.RESEND_API_KEY, false),
       RESEND_WEBHOOK_SECRET: this.secretResolver.resolver(this.settings.email?.resend?.RESEND_WEBHOOK_SECRET, false)
+    } : void 0, cfEmailConfig ? {
+      ...cfEmailConfig,
+      binding: () => c.env[cfEmailBindingName],
+      bindingName: cfEmailBindingName
     } : void 0, this.settings.email.mock) : null;
     if (this.email) this.extensions.push(this.email);
     this.adminJwtSecret = this.c.env.ADMIN_JWT_SECRET ? this.secretResolver.resolver("$ADMIN_JWT_SECRET", false) : async () => "";
     this.jwt = new JWTTokenHelper(this.settings.jwtSecret, this.settings.jwtIssuer, this.settings.jwtAlgorithm, this.resolveAuthProviders(), this.secretResolver);
+  }
+  /**
+   * Register a $DBExtension and fire its optional `init()` hook.
+   * Preferred over direct `db.extensions.push(ext)` — the extension may wire
+   * itself into the database (e.g., an adapter extension registering a
+   * delegate into DefaultDatabaseAdapter) during init.
+   *
+   * Returns the extension for convenient one-liner use.
+   */
+  async registerExtension(ext) {
+    this.extensions.push(ext);
+    await ext.init?.();
+    return ext;
   }
   /** Merge authProviders with deprecated jwtAllowedIssuers into a single AuthProvider[] */
   resolveAuthProviders() {
@@ -25848,7 +26192,7 @@ var $Database = class extends $DatabaseRawImpl {
   // setup db etc
   async setup() {
     if (!this.auth.superadmin) throw new HTTPException(this.auth.uid ? 403 : 401, { message: "Unauthorized, only superadmin can setup database" });
-    const version2 = 0;
+    const version3 = 0;
     const tag = (source, thunk) => Promise.resolve().then(thunk).catch((e) => {
       if (e instanceof HTTPException) {
         throw new HTTPException(e.status, { message: `[setup:${source}] ${e.message}` });
@@ -25857,10 +26201,10 @@ var $Database = class extends $DatabaseRawImpl {
       throw new HTTPException(500, { message: `[setup:${source}] ${msg}` });
     });
     const results = await Promise.all([
-      tag("kv", () => this.kv.setup(version2)),
-      tag("identities", () => this.identities?.setup(version2) ?? null),
-      ...this.extensions.map((e) => tag(`extension:${e.constructor.name}`, () => e.setup ? e.setup(version2) : null)),
-      ...this.settings.tables.map((t) => tag(`table:${t.name}`, () => this.table(t.name).setup(version2)))
+      tag("kv", () => this.kv.setup(version3)),
+      tag("identities", () => this.identities?.setup(version3) ?? null),
+      ...this.extensions.map((e) => tag(`extension:${e.constructor.name}`, () => e.setup ? e.setup(version3) : null)),
+      ...this.settings.tables.map((t) => tag(`table:${t.name}`, () => this.table(t.name).setup(version3)))
     ]);
     const infraEntries = results.filter(
       (r) => !!r && typeof r === "object" && "name" in r && "sql" in r
@@ -25880,6 +26224,10 @@ var $Database = class extends $DatabaseRawImpl {
     let message = "Success";
     if (!settings) {
       message = "Migrations not run yet - $settings not found - Run migrations to update $settings in the db";
+    } else {
+      const settings2 = JSON.parse(settings);
+      if (settings2.version !== this.settings.version)
+        message = `Settings version mismatch - ${settings2.version} !== ${this.settings.version} - deploy the worker again with the latest settings`;
     }
     return message;
   }
@@ -26606,6 +26954,7 @@ var $Database = class extends $DatabaseRawImpl {
       return {
         status: "ok",
         timestamp: Date.now(),
+        version: this.settings.version,
         appName: this.settings.appName
       };
     },
@@ -26916,8 +27265,8 @@ var renderSwaggerUIOptions = (options) => {
     }
   }).filter((item) => item !== "").join(",");
 };
-var remoteAssets = ({ version: version2 }) => {
-  const url2 = `https://cdn.jsdelivr.net/npm/swagger-ui-dist${version2 !== void 0 ? `@${version2}` : ""}`;
+var remoteAssets = ({ version: version3 }) => {
+  const url2 = `https://cdn.jsdelivr.net/npm/swagger-ui-dist${version3 !== void 0 ? `@${version3}` : ""}`;
   return {
     css: [`${url2}/swagger-ui.css`],
     js: [`${url2}/swagger-ui-bundle.js`]
@@ -27696,8 +28045,10 @@ function validateSettingsChange(nextConfig, lastConfig) {
   nextConfig = zParseWithPath(databaseSettingsSchema, nextConfig, ["settings"]);
   {
     const n = { ...nextConfig };
+    delete n.version;
     delete n["//"];
     const l = { ...lastConfig };
+    delete l.version;
     delete l["//"];
     if (jsonStringify(n) === jsonStringify(l)) return { config: null, changes: null };
   }
@@ -27789,34 +28140,878 @@ function generateMigrations(nextConfig, lastConfig, index = USER_MIGRATION_START
   }
   return { migrations, config: config2, extraLogs, changes };
 }
+
+// src/worker/storage/D1RestAdapter.ts
+function coerceBind(v) {
+  if (v == null) return null;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "number" || typeof v === "string") return v;
+  if (v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+  if (ArrayBuffer.isView(v)) return Array.from(v);
+  if (Array.isArray(v) && v.every((x) => typeof x === "number" && x >= 0 && x < 256)) return v;
+  throw new Error(`D1RestAdapter: unsupported bind type: ${typeof v === "object" ? v?.constructor?.name ?? "object" : typeof v}`);
+}
+var D1RestAdapter = class {
+  url;
+  headers;
+  fetchFn;
+  constructor(opts) {
+    if (!opts.accountId) throw new Error("D1RestAdapter: accountId required");
+    if (!opts.databaseId) throw new Error("D1RestAdapter: databaseId required");
+    if (!opts.apiToken) throw new Error("D1RestAdapter: apiToken required");
+    const base2 = (opts.baseUrl ?? "https://api.cloudflare.com/client/v4").replace(/\/$/, "");
+    this.url = `${base2}/accounts/${encodeURIComponent(opts.accountId)}/d1/database/${encodeURIComponent(opts.databaseId)}/query`;
+    this.headers = {
+      "Authorization": `Bearer ${opts.apiToken}`,
+      "Content-Type": "application/json"
+    };
+    const f = opts.fetch ?? globalThis.fetch;
+    this.fetchFn = f.bind(globalThis);
+  }
+  async run(q, v) {
+    const body = JSON.stringify({ sql: q, params: Array.from(v).map(coerceBind) });
+    const res = await this.fetchFn(this.url, { method: "POST", headers: this.headers, body });
+    const env = await this.parseEnvelope(res);
+    const first = env.result?.[0];
+    if (!first) throw new Error("D1RestAdapter: empty result envelope");
+    if (!first.success) throw new Error(`D1RestAdapter: ${first.error ?? "query failed"}`);
+    return { success: true, results: first.results, meta: {
+      rows_read: first.meta.rows_read,
+      rows_written: first.meta.rows_written
+    } };
+  }
+  async runBatch(queries) {
+    if (!queries.length) return [];
+    const body = JSON.stringify({
+      batch: queries.map((q) => ({ sql: q.q, params: Array.from(q.v).map(coerceBind) }))
+    });
+    const res = await this.fetchFn(this.url, { method: "POST", headers: this.headers, body });
+    const env = await this.parseEnvelope(res);
+    if (!env.result) throw new Error("D1RestAdapter: missing result array in batch response");
+    for (let i = 0; i < env.result.length; i++) {
+      const el = env.result[i];
+      if (!el.success) throw new Error(`D1RestAdapter: batch[${i}] failed: ${el.error ?? "unknown"}`);
+    }
+    return env.result.map((el) => ({ success: true, results: el.results, meta: {
+      rows_read: el.meta.rows_read,
+      rows_written: el.meta.rows_written
+    } }));
+  }
+  async parseEnvelope(res) {
+    let env;
+    try {
+      env = await res.json();
+    } catch (e) {
+      throw new Error(`D1RestAdapter: HTTP ${res.status} ${res.statusText} \u2014 non-JSON body`);
+    }
+    if (!res.ok || !env.success) {
+      const msg = env.errors?.[0]?.message ?? res.statusText;
+      throw new Error(`D1RestAdapter: HTTP ${res.status}: ${msg}`);
+    }
+    return env;
+  }
+};
+
+// src/worker/storage/D1RestRPC.ts
+import { WorkerEntrypoint } from "cloudflare:workers";
+var D1RestRPC = class extends WorkerEntrypoint {
+  _adapter = null;
+  adapter() {
+    if (this._adapter) return this._adapter;
+    const props = this.ctx.props;
+    if (!props || typeof props.accountId !== "string") {
+      throw new Error("D1RestRPC: missing or invalid props (need accountId, databaseId, apiToken)");
+    }
+    this._adapter = new D1RestAdapter({
+      accountId: props.accountId,
+      databaseId: props.databaseId,
+      apiToken: props.apiToken,
+      baseUrl: props.baseUrl
+    });
+    return this._adapter;
+  }
+  async run(q, v) {
+    return this.adapter().run(q, v);
+  }
+  async runBatch(queries) {
+    return this.adapter().runBatch(queries);
+  }
+};
+
+// src/worker/storage/D1RestExtension.ts
+var D1RestExtension = class _D1RestExtension {
+  constructor(db) {
+    this.db = db;
+  }
+  static adapterType = "d1-rest";
+  routes = [];
+  async init() {
+    const cfg = this.db.settings.database;
+    if (cfg?.type !== _D1RestExtension.adapterType) return;
+    const adapter = this.db.adapter;
+    if (!(adapter instanceof DefaultDatabaseAdapter)) return;
+    const cf = cfg.cloudflare ?? {};
+    if (!cf.accountId || !cf.databaseId || !cf.apiToken) {
+      const missing = ["accountId", "databaseId", "apiToken"].filter((f) => !cf[f]);
+      throw new Error(`D1RestExtension: settings.database.cloudflare.{${missing.join(",")}} required for type="d1-rest"`);
+    }
+    const [accountId, databaseId, apiToken] = await Promise.all([
+      this.db.secretResolver.resolve(cf.accountId),
+      this.db.secretResolver.resolve(cf.databaseId),
+      this.db.secretResolver.resolve(cf.apiToken)
+    ]);
+    adapter.registerDelegate(_D1RestExtension.adapterType, new D1RestAdapter({ accountId, databaseId, apiToken }));
+  }
+};
+
+// src/worker/storage/R2RestRPC.ts
+import { WorkerEntrypoint as WorkerEntrypoint2 } from "cloudflare:workers";
+
+// src/worker/storage/RestAdapterError.ts
+var RestAdapterError = class extends Error {
+  status;
+  code;
+  constructor(status, code, message) {
+    super(message);
+    this.name = "RestAdapterError";
+    this.status = status;
+    this.code = code;
+  }
+};
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function jitterDelay(attempt, baseMs = 200, capMs = 5e3) {
+  const exp = Math.min(capMs, baseMs * 2 ** attempt);
+  return Math.floor(Math.random() * exp);
+}
+function parseRetryAfter(h) {
+  if (!h) return null;
+  const trimmed = h.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const s = Number(trimmed);
+    return Number.isFinite(s) ? s * 1e3 : null;
+  }
+  const t = Date.parse(trimmed);
+  if (!Number.isFinite(t)) return null;
+  const delta = t - Date.now();
+  return delta > 0 ? delta : 0;
+}
+function isRetriableStatus(status) {
+  if (status === 401 || status === 403) return false;
+  if (status === 429) return true;
+  return status >= 500 && status <= 599;
+}
+async function retryFetch(exec, onStatusError, label) {
+  const RETRY_BUDGET_MS = 3e4;
+  const MAX_429 = 5;
+  const MAX_5XX = 3;
+  let totalWait = 0, retries429 = 0, retries5xx = 0;
+  while (true) {
+    let res;
+    try {
+      res = await exec();
+    } catch (e) {
+      if (retries5xx >= MAX_5XX) {
+        throw new RestAdapterError(0, "network", `${label}: network error: ${e.message}`);
+      }
+      const delay = jitterDelay(retries5xx);
+      if (totalWait + delay > RETRY_BUDGET_MS) {
+        throw new RestAdapterError(0, "network", `${label}: network error (budget exhausted): ${e.message}`);
+      }
+      await sleep(delay);
+      totalWait += delay;
+      retries5xx++;
+      continue;
+    }
+    if (res.ok) return res;
+    if (!isRetriableStatus(res.status)) await onStatusError(res);
+    if (res.status === 429) {
+      if (retries429 >= MAX_429) await onStatusError(res);
+      const ra = parseRetryAfter(res.headers.get("Retry-After")) ?? jitterDelay(retries429, 500, 5e3);
+      if (totalWait + ra > RETRY_BUDGET_MS) await onStatusError(res);
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      await sleep(ra);
+      totalWait += ra;
+      retries429++;
+    } else {
+      if (retries5xx >= MAX_5XX) await onStatusError(res);
+      const delay = jitterDelay(retries5xx);
+      if (totalWait + delay > RETRY_BUDGET_MS) await onStatusError(res);
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      await sleep(delay);
+      totalWait += delay;
+      retries5xx++;
+    }
+  }
+}
+
+// src/worker/util/hash.ts
+function bytesToHex(u) {
+  let s = "";
+  for (let i = 0; i < u.length; i++) s += u[i].toString(16).padStart(2, "0");
+  return s;
+}
+async function sha256Hex(input) {
+  const data = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  const hash2 = await crypto.subtle.digest("SHA-256", data);
+  return bytesToHex(new Uint8Array(hash2));
+}
+
+// src/worker/storage/R2RestAdapter.ts
+var REGION = "auto";
+var SERVICE = "s3";
+var enc = new TextEncoder();
+var R2RestAdapter = class {
+  host;
+  /** Scheme+host actually used for the HTTP request. Same as `this.host`
+   *  in production; replaced by `endpointOverride` for local sims. */
+  endpoint;
+  bucket;
+  accessKeyId;
+  secretAccessKey;
+  fetchFn;
+  constructor(opts) {
+    if (!opts.accountId) throw new Error("R2RestAdapter: accountId required");
+    if (!opts.bucket) throw new Error("R2RestAdapter: bucket required");
+    if (!opts.accessKeyId) throw new Error("R2RestAdapter: accessKeyId required");
+    if (!opts.secretAccessKey) throw new Error("R2RestAdapter: secretAccessKey required");
+    const sub = opts.jurisdiction === "eu" ? ".eu" : opts.jurisdiction === "fedramp" ? ".fedramp" : "";
+    this.host = `${opts.accountId}${sub}.r2.cloudflarestorage.com`;
+    this.endpoint = opts.endpointOverride ? opts.endpointOverride.replace(/\/+$/, "") : `https://${this.host}`;
+    this.bucket = opts.bucket;
+    this.accessKeyId = opts.accessKeyId;
+    this.secretAccessKey = opts.secretAccessKey;
+    const f = opts.fetch ?? globalThis.fetch;
+    this.fetchFn = f.bind(globalThis);
+  }
+  async head(key) {
+    const res = await this.send("HEAD", key);
+    if (res.status === 404) {
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      ;
+      return null;
+    }
+    return metaFromHeaders(key, res.headers);
+  }
+  async get(key, options) {
+    const headers = onlyIfHeaders(options?.onlyIf);
+    const range = options?.range;
+    if (range?.suffix != null) headers["range"] = `bytes=-${range.suffix}`;
+    else if (range && ("offset" in range || "length" in range)) {
+      const off = range.offset ?? 0;
+      headers["range"] = `bytes=${off}-${range.length != null ? off + range.length - 1 : ""}`;
+    }
+    const res = await this.send("GET", key, { headers });
+    if (res.status === 404 || res.status === 304 || res.status === 412) {
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      return res.status === 404 ? null : metaFromHeaders(key, res.headers);
+    }
+    return attachBody(metaFromHeaders(key, res.headers), res);
+  }
+  async put(key, body, options) {
+    const headers = httpMetaToHeaders(options?.httpMetadata);
+    if (options?.customMetadata) {
+      for (const [k, v] of Object.entries(options.customMetadata)) {
+        headers[`x-amz-meta-${k.toLowerCase()}`] = String(v);
+      }
+    }
+    Object.assign(headers, onlyIfHeaders(options?.onlyIf));
+    let payloadHash;
+    if (typeof body === "string") payloadHash = await sha256Hex(body);
+    else if (body instanceof ArrayBuffer) payloadHash = await sha256Hex(new Uint8Array(body));
+    else if (ArrayBuffer.isView(body)) {
+      const v = body;
+      payloadHash = await sha256Hex(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    } else if (body == null) payloadHash = await sha256Hex(new Uint8Array(0));
+    else payloadHash = "UNSIGNED-PAYLOAD";
+    const res = await this.send("PUT", key, { headers, body: body ?? "", payloadHash });
+    try {
+      await res.body?.cancel();
+    } catch {
+    }
+    return metaFromHeaders(key, res.headers, options);
+  }
+  async delete(key) {
+    const res = await this.send("DELETE", key);
+    try {
+      await res.body?.cancel();
+    } catch {
+    }
+    if (res.status === 404 || res.status >= 200 && res.status < 300) return;
+    await throwForStatus(res, "DELETE", key);
+  }
+  async list(options) {
+    const qs = new URLSearchParams({ "list-type": "2" });
+    if (options?.prefix) qs.set("prefix", options.prefix);
+    if (options?.cursor) qs.set("continuation-token", options.cursor);
+    if (options?.limit != null) qs.set("max-keys", String(Math.min(1e3, options.limit)));
+    if (options?.delimiter) qs.set("delimiter", options.delimiter);
+    if (options?.startAfter) qs.set("start-after", options.startAfter);
+    const xml = await (await this.send("GET", "", { query: qs.toString() })).text();
+    const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
+    const cursor = matchTag(xml, "NextContinuationToken");
+    const objects = [...allTags(xml, "Contents")].map((b) => makeR2Object({
+      key: matchTag(b, "Key") ?? "",
+      size: Number(matchTag(b, "Size") ?? "0"),
+      etag: (matchTag(b, "ETag") ?? "").replace(/^"|"$/g, ""),
+      uploaded: new Date(matchTag(b, "LastModified") ?? 0)
+    }));
+    const delimitedPrefixes = [];
+    for (const b of allTags(xml, "CommonPrefixes")) {
+      const p = matchTag(b, "Prefix");
+      if (p) delimitedPrefixes.push(p);
+    }
+    return truncated ? { objects, truncated: true, cursor: cursor ?? void 0, delimitedPrefixes } : { objects, truncated: false, delimitedPrefixes };
+  }
+  async send(method, key, opts) {
+    const url2 = `${this.endpoint}/${this.bucket}${key ? "/" + s3EncodePath(key) : "/"}${opts?.query ? "?" + opts.query : ""}`;
+    const payloadHash = opts?.payloadHash ?? "UNSIGNED-PAYLOAD";
+    const signed = await signV4({
+      method,
+      url: url2,
+      payloadHash,
+      headers: { host: this.host, "x-amz-content-sha256": payloadHash, ...opts?.headers ?? {} },
+      accessKeyId: this.accessKeyId,
+      secretAccessKey: this.secretAccessKey,
+      region: REGION,
+      service: SERVICE
+    });
+    if (this.endpoint !== `https://${this.host}`) {
+      const accountId = this.host.split(".")[0];
+      if (accountId) signed["x-sim-account-id"] = accountId;
+    }
+    return retryFetch(
+      () => this.fetchFn(url2, { method, headers: signed, body: opts?.body }),
+      (res) => throwForStatus(res, method, key),
+      "R2RestAdapter"
+    );
+  }
+};
+function createR2RestBucket(opts) {
+  return new R2RestAdapter(opts);
+}
+async function throwForStatus(res, method, key) {
+  let code = `http_${res.status}`, message = res.statusText || `R2 ${method} ${key} failed`;
+  try {
+    const xml = await res.text();
+    code = matchTag(xml, "Code") ?? code;
+    message = matchTag(xml, "Message") ?? message;
+  } catch {
+  }
+  throw new RestAdapterError(res.status, code, `R2RestAdapter: ${method} ${key}: ${message}`);
+}
+function httpMetaToHeaders(m) {
+  const h = {};
+  if (!m) return h;
+  if (m.contentType) h["content-type"] = m.contentType;
+  if (m.contentLanguage) h["content-language"] = m.contentLanguage;
+  if (m.contentDisposition) h["content-disposition"] = m.contentDisposition;
+  if (m.contentEncoding) h["content-encoding"] = m.contentEncoding;
+  if (m.cacheControl) h["cache-control"] = m.cacheControl;
+  if (m.cacheExpiry) h["expires"] = new Date(m.cacheExpiry).toUTCString();
+  return h;
+}
+function metaFromHeaders(key, h, putOpts) {
+  const customMetadata = putOpts?.customMetadata ? { ...putOpts.customMetadata } : {};
+  if (!putOpts?.customMetadata) {
+    h.forEach((v, k) => {
+      if (k.toLowerCase().startsWith("x-amz-meta-")) customMetadata[k.slice(11)] = v;
+    });
+  }
+  const httpMetadata = putOpts?.httpMetadata ?? {
+    contentType: h.get("content-type") ?? void 0,
+    contentLanguage: h.get("content-language") ?? void 0,
+    contentDisposition: h.get("content-disposition") ?? void 0,
+    contentEncoding: h.get("content-encoding") ?? void 0,
+    cacheControl: h.get("cache-control") ?? void 0,
+    cacheExpiry: h.get("expires") ? new Date(h.get("expires")) : void 0
+  };
+  return makeR2Object({
+    key,
+    size: Number(h.get("content-length") ?? "0"),
+    etag: (h.get("etag") ?? "").replace(/^"|"$/g, ""),
+    uploaded: h.get("last-modified") ? new Date(h.get("last-modified")) : /* @__PURE__ */ new Date(),
+    httpMetadata,
+    customMetadata
+  });
+}
+function makeR2Object(p) {
+  const o = {
+    key: p.key,
+    version: "",
+    size: p.size,
+    etag: p.etag,
+    httpEtag: `"${p.etag}"`,
+    checksums: {},
+    uploaded: p.uploaded,
+    httpMetadata: p.httpMetadata ?? {},
+    customMetadata: p.customMetadata ?? {},
+    storageClass: "Standard",
+    range: void 0,
+    writeHttpMetadata(h) {
+      for (const [k, v] of Object.entries(httpMetaToHeaders(p.httpMetadata))) h.set(k, v);
+    }
+  };
+  return o;
+}
+function attachBody(meta3, res) {
+  const w = meta3;
+  let used = false;
+  const stream = res.body ?? new ReadableStream({ start(c) {
+    c.close();
+  } });
+  Object.defineProperty(w, "body", { value: stream, enumerable: true });
+  Object.defineProperty(w, "bodyUsed", { get: () => used });
+  for (const k of ["arrayBuffer", "text", "json", "blob"]) {
+    w[k] = async () => {
+      used = true;
+      return res[k]();
+    };
+  }
+  return w;
+}
+function quoteEtag(e) {
+  return /^".*"$/.test(e) ? e : `"${e}"`;
+}
+function onlyIfHeaders(o) {
+  const h = {};
+  if (!o) return h;
+  if (o.etagMatches) h["if-match"] = quoteEtag(o.etagMatches);
+  if (o.etagDoesNotMatch) h["if-none-match"] = quoteEtag(o.etagDoesNotMatch);
+  if (o.uploadedBefore) h["if-unmodified-since"] = new Date(o.uploadedBefore).toUTCString();
+  if (o.uploadedAfter) h["if-modified-since"] = new Date(o.uploadedAfter).toUTCString();
+  return h;
+}
+function matchTag(xml, tag) {
+  const m = xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'") : null;
+}
+function* allTags(xml, tag) {
+  const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
+  let m;
+  while ((m = re.exec(xml)) !== null) yield m[1];
+}
+function rfc3986(s) {
+  return encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
+function s3EncodePath(key) {
+  return key.split("/").map(rfc3986).join("/");
+}
+async function hmac(key, msg) {
+  const k = key instanceof Uint8Array ? key : new Uint8Array(key);
+  const ck = await crypto.subtle.importKey("raw", k, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return crypto.subtle.sign("HMAC", ck, enc.encode(msg));
+}
+async function signV4(args) {
+  const u = new URL(args.url);
+  const amzDate = (/* @__PURE__ */ new Date()).toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const headers = { ...args.headers, "x-amz-date": amzDate };
+  const canonHdrs = Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim().replace(/\s+/g, " ")]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const canonicalHeaders = canonHdrs.map(([k, v]) => `${k}:${v}
+`).join("");
+  const signedHeaders = canonHdrs.map(([k]) => k).join(";");
+  const params = [];
+  u.searchParams.forEach((v, k) => params.push([k, v]));
+  params.sort(([a, av], [b, bv]) => a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0);
+  const canonicalQuery = params.map(([k, v]) => `${rfc3986(k)}=${rfc3986(v)}`).join("&");
+  const canonicalRequest = [args.method.toUpperCase(), u.pathname || "/", canonicalQuery, canonicalHeaders, signedHeaders, args.payloadHash].join("\n");
+  const credentialScope = `${dateStamp}/${args.region}/${args.service}/aws4_request`;
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, await sha256Hex(enc.encode(canonicalRequest))].join("\n");
+  const kDate = await hmac(enc.encode("AWS4" + args.secretAccessKey), dateStamp);
+  const kRegion = await hmac(kDate, args.region);
+  const kService = await hmac(kRegion, args.service);
+  const kSigning = await hmac(kService, "aws4_request");
+  const sig = bytesToHex(new Uint8Array(await hmac(kSigning, stringToSign)));
+  headers["authorization"] = `AWS4-HMAC-SHA256 Credential=${args.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${sig}`;
+  return headers;
+}
+
+// src/worker/storage/R2RestRPC.ts
+var R2RestRPC = class extends WorkerEntrypoint2 {
+  _adapter = null;
+  adapter() {
+    if (this._adapter) return this._adapter;
+    const props = this.ctx.props;
+    if (!props || typeof props.accountId !== "string") {
+      throw new Error("R2RestRPC: missing or invalid props (need accountId, bucket, accessKeyId, secretAccessKey)");
+    }
+    this._adapter = new R2RestAdapter({
+      accountId: props.accountId,
+      bucket: props.bucket,
+      accessKeyId: props.accessKeyId,
+      secretAccessKey: props.secretAccessKey,
+      jurisdiction: props.jurisdiction,
+      endpointOverride: props.endpointOverride
+    });
+    return this._adapter;
+  }
+  async head(key) {
+    return await this.adapter().head(key);
+  }
+  async get(key, options) {
+    const a = this.adapter();
+    return await a.get(key, options);
+  }
+  async put(key, body, options) {
+    const a = this.adapter();
+    return await a.put(key, body, options);
+  }
+  async delete(key) {
+    return await this.adapter().delete(key);
+  }
+  async list(options) {
+    const a = this.adapter();
+    return await a.list(options);
+  }
+};
+
+// src/worker/storage/LibsqlAdapter.ts
+function encodeBind(v) {
+  if (v === null || v === void 0) return { type: "null" };
+  if (typeof v === "boolean") return { type: "integer", value: v ? "1" : "0" };
+  if (typeof v === "bigint") return { type: "integer", value: v.toString() };
+  if (typeof v === "number") {
+    if (Number.isInteger(v)) return { type: "integer", value: v.toString() };
+    return { type: "float", value: v };
+  }
+  if (typeof v === "string") return { type: "text", value: v };
+  if (v instanceof Uint8Array) return { type: "blob", base64: uint8ToBase64(v) };
+  if (v instanceof ArrayBuffer) return { type: "blob", base64: uint8ToBase64(new Uint8Array(v)) };
+  if (ArrayBuffer.isView(v)) {
+    const u = v;
+    return { type: "blob", base64: uint8ToBase64(new Uint8Array(u.buffer, u.byteOffset, u.byteLength)) };
+  }
+  throw new Error(`LibsqlAdapter: unsupported bind type: ${typeof v === "object" ? v?.constructor?.name ?? "object" : typeof v}`);
+}
+var MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+var MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
+function decodeValue(v) {
+  switch (v.type) {
+    case "null":
+      return null;
+    case "text":
+      return v.value;
+    case "float":
+      return v.value;
+    case "blob":
+      return base64ToUint8(v.base64);
+    case "integer": {
+      const big = BigInt(v.value);
+      return big > MAX_SAFE || big < MIN_SAFE ? big : Number(big);
+    }
+  }
+}
+function uint8ToBase64(u) {
+  let s = "";
+  for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+  return btoa(s);
+}
+function base64ToUint8(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+function zipRow(cols, row) {
+  const out = {};
+  for (let i = 0; i < cols.length; i++) {
+    const name = cols[i]?.name ?? String(i);
+    out[name] = decodeValue(row[i]);
+  }
+  return out;
+}
+function toQueryResult(r) {
+  return {
+    success: true,
+    results: r.rows.map((row) => zipRow(r.cols, row)),
+    meta: { rows_read: r.rows_read, rows_written: r.rows_written }
+  };
+}
+var LibsqlAdapter = class {
+  url;
+  headers;
+  fetchFn;
+  constructor(opts) {
+    if (!opts.url) throw new Error("LibsqlAdapter: url required");
+    const base2 = opts.url.replace(/\/$/, "");
+    this.url = `${base2}/v2/pipeline`;
+    this.headers = { "Content-Type": "application/json" };
+    if (opts.authToken) this.headers["Authorization"] = `Bearer ${opts.authToken}`;
+    const f = opts.fetch ?? globalThis.fetch;
+    this.fetchFn = f.bind(globalThis);
+  }
+  async run(q, v) {
+    const body = JSON.stringify({
+      baton: null,
+      requests: [
+        { type: "execute", stmt: this.toStmt(q, v) },
+        { type: "close" }
+      ]
+    });
+    const resp = await this.sendPipeline(body);
+    const first = resp.results[0];
+    if (first.type === "error") throw new Error(`LibsqlAdapter: ${first.error.message}`);
+    if (first.response.type !== "execute") throw new Error(`LibsqlAdapter: unexpected response type ${first.response.type}`);
+    return toQueryResult(first.response.result);
+  }
+  async runBatch(queries) {
+    if (!queries.length) return [];
+    const steps = queries.map((q, i) => {
+      const step = { stmt: this.toStmt(q.q, q.v) };
+      if (i > 0) step.condition = { type: "ok", step: i - 1 };
+      return step;
+    });
+    const body = JSON.stringify({
+      baton: null,
+      requests: [
+        { type: "batch", batch: { steps } },
+        { type: "close" }
+      ]
+    });
+    const resp = await this.sendPipeline(body);
+    const first = resp.results[0];
+    if (first.type === "error") throw new Error(`LibsqlAdapter: ${first.error.message}`);
+    if (first.response.type !== "batch") throw new Error(`LibsqlAdapter: unexpected response type ${first.response.type}`);
+    const { step_results, step_errors } = first.response.result;
+    for (let i = 0; i < step_errors.length; i++) {
+      const err = step_errors[i];
+      if (err) throw new Error(`LibsqlAdapter: batch[${i}] failed: ${err.message}`);
+    }
+    return step_results.map((r, i) => {
+      if (!r) throw new Error(`LibsqlAdapter: batch[${i}] skipped without error \u2014 likely due to short-circuited prior step`);
+      return toQueryResult(r);
+    });
+  }
+  toStmt(q, v) {
+    return { sql: q, args: Array.from(v).map(encodeBind) };
+  }
+  async sendPipeline(body) {
+    const res = await this.fetchFn(this.url, { method: "POST", headers: this.headers, body });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`LibsqlAdapter: HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`);
+    }
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new Error(`LibsqlAdapter: HTTP ${res.status} \u2014 non-JSON body`);
+    }
+    return parsed;
+  }
+};
+
+// src/worker/storage/LibsqlExtension.ts
+var LibsqlExtension = class _LibsqlExtension {
+  constructor(db) {
+    this.db = db;
+  }
+  static adapterType = "libsql";
+  routes = [];
+  async init() {
+    const cfg = this.db.settings.database;
+    if (cfg?.type !== _LibsqlExtension.adapterType) return;
+    const adapter = this.db.adapter;
+    if (!(adapter instanceof DefaultDatabaseAdapter)) return;
+    if (!cfg.url) throw new Error('LibsqlExtension: settings.database.url is required for type="libsql"');
+    const url2 = await this.db.secretResolver.resolve(cfg.url);
+    const authToken = cfg.authToken ? await this.db.secretResolver.resolve(cfg.authToken) : void 0;
+    adapter.registerDelegate(_LibsqlExtension.adapterType, new LibsqlAdapter({ url: url2, authToken }));
+  }
+};
+
+// src/worker/storage/D1HttpAdapter.ts
+function encodeBind2(v) {
+  if (v === null || v === void 0) return null;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "bigint") return { __bigint: v.toString() };
+  if (typeof v === "number" || typeof v === "string") return v;
+  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Uint8Array) return { __blob: uint8ToBase642(v) };
+  if (v instanceof ArrayBuffer) return { __blob: uint8ToBase642(new Uint8Array(v)) };
+  if (ArrayBuffer.isView(v)) {
+    const u = v;
+    return { __blob: uint8ToBase642(new Uint8Array(u.buffer, u.byteOffset, u.byteLength)) };
+  }
+  throw new Error(`D1HttpAdapter: unsupported bind type: ${typeof v === "object" ? v?.constructor?.name ?? "object" : typeof v}`);
+}
+function decodeValue2(v) {
+  if (v === null || typeof v !== "object") return v;
+  const o = v;
+  if ("__bigint" in o && typeof o.__bigint === "string") return BigInt(o.__bigint);
+  if ("__blob" in o && typeof o.__blob === "string") return base64ToUint82(o.__blob);
+  return v;
+}
+function decodeRow(row) {
+  const out = {};
+  for (const k in row) out[k] = decodeValue2(row[k]);
+  return out;
+}
+function uint8ToBase642(u) {
+  let s = "";
+  for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+  return btoa(s);
+}
+function base64ToUint82(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+var D1HttpAdapter = class {
+  base;
+  headers;
+  fetchFn;
+  constructor(opts) {
+    if (!opts.url) throw new Error("D1HttpAdapter: url required");
+    this.base = opts.url.replace(/\/$/, "");
+    this.headers = { "Content-Type": "application/json" };
+    if (opts.authToken) this.headers["Authorization"] = `Bearer ${opts.authToken}`;
+    const f = opts.fetch ?? globalThis.fetch;
+    this.fetchFn = f.bind(globalThis);
+  }
+  async run(q, v) {
+    const body = JSON.stringify({ sql: q, params: Array.from(v).map(encodeBind2) });
+    const res = await this.fetchFn(`${this.base}/query/all/`, { method: "POST", headers: this.headers, body });
+    const env = await this.parseEnvelope(res);
+    return this.toQueryResult(env);
+  }
+  async runBatch(queries) {
+    if (!queries.length) return [];
+    const body = JSON.stringify({ queries: queries.map((q) => ({ sql: q.q, params: Array.from(q.v).map(encodeBind2) })) });
+    const res = await this.fetchFn(`${this.base}/query/batch/`, { method: "POST", headers: this.headers, body });
+    if (!res.ok) {
+      const err = await this.tryParseError(res);
+      throw new Error(`D1HttpAdapter: ${err}`);
+    }
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new Error(`D1HttpAdapter: non-JSON batch response`);
+    }
+    if (!Array.isArray(parsed)) {
+      const env = parsed;
+      throw new Error(`D1HttpAdapter: ${env?.error ?? "unexpected batch response shape"}`);
+    }
+    return parsed.map((el) => this.toQueryResult(el));
+  }
+  async parseEnvelope(res) {
+    if (!res.ok) throw new Error(`D1HttpAdapter: ${await this.tryParseError(res)}`);
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new Error(`D1HttpAdapter: HTTP ${res.status} \u2014 non-JSON body`);
+    }
+    const env = parsed;
+    if (!("success" in env) || !env.success) {
+      const err = env.error ?? "unknown error";
+      throw new Error(`D1HttpAdapter: ${err}`);
+    }
+    return env;
+  }
+  async tryParseError(res) {
+    const text = await res.text().catch(() => "");
+    try {
+      const env = JSON.parse(text);
+      if (env?.error) return `HTTP ${res.status}: ${env.error}`;
+    } catch {
+    }
+    return `HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`;
+  }
+  toQueryResult(env) {
+    return {
+      success: true,
+      results: env.results.map(decodeRow),
+      meta: { rows_read: env.meta?.rows_read, rows_written: env.meta?.rows_written }
+    };
+  }
+};
+
+// src/worker/storage/D1HttpExtension.ts
+var D1HttpExtension = class _D1HttpExtension {
+  constructor(db) {
+    this.db = db;
+  }
+  static adapterType = "d1-http";
+  routes = [];
+  async init() {
+    const cfg = this.db.settings.database;
+    if (cfg?.type !== _D1HttpExtension.adapterType) return;
+    const adapter = this.db.adapter;
+    if (!(adapter instanceof DefaultDatabaseAdapter)) return;
+    if (!cfg.url) throw new Error('D1HttpExtension: settings.database.url is required for type="d1-http"');
+    const url2 = await this.db.secretResolver.resolve(cfg.url);
+    const authToken = cfg.authToken ? await this.db.secretResolver.resolve(cfg.authToken) : void 0;
+    adapter.registerDelegate(_D1HttpExtension.adapterType, new D1HttpAdapter({ url: url2, authToken }));
+  }
+};
+
+// package.json
+var version2 = "0.0.15";
 export {
   $Database,
   $DatabaseRawImpl,
   $Table,
   D1Adapter,
   D1Error,
+  D1HttpAdapter,
+  D1HttpExtension,
+  D1RestAdapter,
+  D1RestExtension,
+  D1RestRPC,
   D1RunEvent,
   D1RunFailEvent,
+  DefaultDatabaseAdapter,
   HTTPError,
   Hono2 as Hono,
   InternalIdentities,
   InternalKV,
+  LibsqlAdapter,
+  LibsqlExtension,
+  MigrationHelper,
   MigrationHelperRaw,
   OpenApiExtension,
   PocketUIExtension,
   PreparedQuery,
   ProcessError,
+  R2RestAdapter,
+  R2RestRPC,
+  RestAdapterError,
   SecretResolver,
+  version2 as TEENYBASE_VERSION,
   USER_MIGRATION_START,
   actionLinkTemplate,
   actionTextTemplate,
   baseLayout1,
+  createR2RestBucket,
+  deleteCookie,
   generateMigrations,
+  getCookie,
   hasIdentitiesExtension,
+  html,
   jsonStringify,
   messageLayout1,
   nextUserIndex,
   parseRequestBody,
+  raw,
+  retryFetch,
+  setCookie,
   teenyHono
 };
 //# sourceMappingURL=teenybase_lib_0.0.15.js.map
